@@ -785,6 +785,7 @@ def _det_worker():
             time.sleep(0.5); continue
         with cam_lock:
             fr = None if cam.get("frame") is None else cam["frame"].copy()
+            t_fr = cam.get("t")                          # 이 판정이 본 사진이 찍힌(받은) 시각 — 지연 재기용(12-13)
         if fr is None:
             time.sleep(0.2); continue
         t0 = time.time()
@@ -794,7 +795,7 @@ def _det_worker():
             ds = []
         with det_lock:
             det['brightness'] = round(float(fr[::8, ::8].mean()), 1)   # 어두우면 카메라 판단을 믿지 않는다(11-25 드레스룸)
-            det.update(dets=ds, t=time.time(), ms=(time.time() - t0) * 1000,
+            det.update(dets=ds, t=time.time(), ms=(time.time() - t0) * 1000, frame_t=t_fr,
                        people=sum(1 for x in ds if x[5] == 0))
         with state_lock:
             state["camera"] = dict(state.get("camera") or {}, connected=True, n=cam.get("n", 0), people=det["people"])
@@ -932,7 +933,7 @@ class Handler(BaseHTTPRequestHandler):
                 ds = [dict(x1=round(d[0]), y1=round(d[1]), x2=round(d[2]), y2=round(d[3]),
                            score=round(d[4], 3), cls=int(d[5]), name=(__import__('camera_detect').COCO[int(d[5])])) for d in det["dets"]]
                 self._send(200, json.dumps({"people": det["people"], "ms": round(det["ms"], 1), "brightness": det.get("brightness"),
-                                            "age_s": round(time.time() - det["t"], 2), "t": det["t"], "on": bool(cam.get("on")),
+                                            "age_s": round(time.time() - det["t"], 2), "t": det["t"], "frame_t": det.get("frame_t"), "on": bool(cam.get("on")),
                                             "dets": ds if cam.get("on") else []},
                                            ensure_ascii=False).encode("utf-8"), "application/json")
         elif self.path == "/api/camera":
