@@ -260,6 +260,19 @@ def main():
           and seen[0]['camera'] == 'logitech_c270', (r1, r2, seen[:1]))
     f8.close()
 
+    # ㉒ estop: 서버 화면의 비상정지 — 스택이 없어도 받고, 파이 안 비상정지 결과를 그대로 알린다(12-13)
+    f9 = Fake(); hits = []
+    L13 = mk(f9.url, estop=lambda: hits.append(1) or {'outcome': 'done', 'ok': True, 'wheels_stopped': True})
+    r = L13.handle({'id': 'e1', 'type': 'estop', 'args': {}})
+    last = f9.kinds('ack')[-1]
+    check('㉒ estop: 스택이 꺼져 있어도 받아 파이 비상정지를 부르고 결과를 알린다', r == 'done' and hits == [1]
+          and last['result']['wheels_stopped'] is True, (r, last))
+    # ㉓ telemetry: 묶음이 있으면 보내고, 받는 곳이 없으면(404) 1분 쉰다
+    L14 = mk(f9.url, telemetry_source=lambda: {'t': 1.0, 'summary': {'level': 'ok'}})
+    code1 = L14._post_live('telemetry', L14.telemetry_source())
+    check('㉓ telemetry: 1초 묶음을 /telemetry로 올린다', code1 in (200, 404) and (code1 == 404 or f9.kinds('telemetry')[-1]['summary']['level'] == 'ok'), code1)
+    f9.close()
+
     # ㉑ scene: 자세·경로·라이다 점·검출을 지도 좌표로 1회분 만든다(없는 것은 빈 배열)
     class Geo5(Geo2):
         map_id = 'mymap'

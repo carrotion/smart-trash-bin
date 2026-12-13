@@ -63,7 +63,19 @@ COMMANDS = {
     'cancel': {'args': {'id': '명령 번호(없으면 지금 하는 것)', 'target': 'mission|speech|all'}, 'rejects': []},
     'go_to': {'args': {'place': '장소 이름', 'x': 'm', 'y': 'm'}, 'rejects': ['no_stack', 'battery', 'busy', 'invalid']},
     'return_home': {'args': {}, 'rejects': ['no_stack', 'battery', 'busy']},
+    'estop': {'args': {}, 'rejects': []},      # 12-13: 서버 화면의 비상정지 — 모터 대시보드와 같은 절차. 멈추는 명령이라 늘 받는다
 }
+
+
+def local_estop(url='http://127.0.0.1:8766/api/estop'):
+    """파이 안 비상정지(모터 대시보드 /api/estop): 자율 프로세스 종료 → 0 속도 → 보드 리셋 → 엔코더로 실제 정지 확인."""
+    try:
+        req = urllib.request.Request(url, data=b'{}', method='POST', headers={'Content-Type': 'application/json'})
+        d = json.load(urllib.request.urlopen(req, timeout=15))
+        return {'outcome': 'done' if d.get('ok') else 'failed', 'ok': bool(d.get('ok')),
+                'wheels_stopped': d.get('wheels_stopped'), 'killed': len(d.get('killed') or []), 'board_reset': d.get('board_reset')}
+    except Exception as e:
+        return {'outcome': 'failed', 'ok': False, 'reason': f'비상정지 요청 실패: {type(e).__name__} {e}'}
 
 
 def software_version():
@@ -117,7 +129,7 @@ class Outbox:
 
 class Link:
     def __init__(self, base, device, token, outbox_path=None, status_source=None, boot_id=None,
-                 clock=time.monotonic, wall=time.time, geo_source=None, mission=None, seen_source=None, telemetry_source=None):
+                 clock=time.monotonic, wall=time.time, geo_source=None, mission=None, seen_source=None, telemetry_source=None, estop=None):
         self.base, self.device, self.token = base.rstrip('/'), device, token
         self.clock, self.wall = clock, wall
         self.status_source = status_source or (lambda: {})
@@ -138,6 +150,7 @@ class Link:
         self.mission = mission                # 미션 띄우기: mission(x, y, label) → pid (2단계). 없으면 go_to를 거절한다
         self.seen_source = seen_source        # 사람이 보이면 (jpeg, 상자)를 돌려주는 함수. 없으면 seen을 안 보낸다
         self.telemetry_source = telemetry_source   # 1초마다 보낼 화면용 묶음(dict). 없으면 안 보낸다
+        self.estop = estop or local_estop
         self.mission_proc = None
         self.mission_timeout_s = 600.0        # 미션 하나의 상한(주행기 자체 상한과 별개로 여기서도 끊는다)
         self.status_battery = None            # 마지막으로 본 배터리(단계로 go_to를 거절할 때 쓴다)
@@ -285,6 +298,8 @@ class Link:
                 self.status(); result = {'outcome': 'done', 'ok': True}
             elif typ in ('go_to', 'return_home'):
                 result = self.go(typ, cmd.get('args') or {})
+            elif typ == 'estop':
+                result = self.estop()
             else:
                 result = self.cancel(cmd.get('args') or {})
         finally:
