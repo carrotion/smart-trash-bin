@@ -48,10 +48,12 @@ class Uploader(threading.Thread):
         self.link = S.Link(base, 'trashbin', token); self.session = session
         self.q = queue.Queue(maxsize=200); self.ok = 0; self.fail = 0; self.dropped = 0; self.last_err = None
 
-    def put(self, seq, t, pose, moving, place, jpg):
+    def put(self, seq, t, pose, moving, place, jpg, scan=None):
         import base64, queue
         body = dict(session=self.session, seq=seq, t=round(t, 3), place=place, moving=moving,
                     pose=dict(x=pose['x'], y=pose['y'], yaw_deg=pose['yaw_deg']), jpeg_b64=base64.b64encode(jpg).decode())
+        if scan is not None:                         # 12-13 서버 쪽 요청: 그 순간 라이다 점(지도 좌표, 3 m 안, 최대 60점) — AR 물체 배치용
+            body['scan'] = scan
         try:
             self.q.put_nowait(body)
         except queue.Full:
@@ -92,19 +94,32 @@ class Recorder(threading.Thread):
             try:
                 jpg = urllib.request.urlopen(CAM + '/camera.jpg?raw=1', timeout=8).read()
                 p = self.state.pose()
+                scan = near_scan(self.state)
                 if p and jpg[:2] == b'\xff\xd8':
                     name = f'{self.n:06d}.jpg'
                     with open(os.path.join(self.out, 'frames', name), 'wb') as f:
                         f.write(jpg)
                     self.log.write(json.dumps(dict(i=self.n, t=round(t0, 3), x=p['x'], y=p['y'], yaw_deg=p['yaw_deg'],
-                                                   moving=self.state.moving(), place=self.place), ensure_ascii=False) + '\n')
+                                                   moving=self.state.moving(), place=self.place, scan=scan), ensure_ascii=False) + '\n')
                     self.log.flush()
                     if self.up:
-                        self.up.put(self.n, t0, p, self.state.moving(), self.place, jpg)
+                        self.up.put(self.n, t0, p, self.state.moving(), self.place, jpg, scan)
                     self.n += 1
             except Exception:
                 self.fail += 1
             self.stop.wait(max(0.0, self.frame_s - (time.time() - t0)))
+
+
+def near_scan(state, max_m=3.0, limit=60):
+    """그 순간 라이다 점을 지도 좌표로 — 3 m 안, 고르게 솎아 최대 60점(약 1 KB). 지도 자세가 없으면 None."""
+    try:
+        pts = state.scan_points(every=1, max_m=max_m, limit=2000)
+    except Exception:
+        return None
+    if not pts:
+        return None
+    step = max(1, -(-len(pts) // limit))
+    return [[round(x, 2), round(y, 2)] for x, y in pts[::step]][:limit]
 
 
 def mission(spec, log):

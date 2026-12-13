@@ -41,6 +41,7 @@ ACTIVE_PLACES = os.path.expanduser('~/maps/active_places.json')   # 새 지도�
 LX = 0.054                # base_link → base_laser (tf_static)
 SEEN_S = 2.0              # 사람이 보이는 동안 얼굴 부분을 올리는 간격(규약 3.8)
 PLACE_AREA_M = 0.30      # 방 이름 목표: 앞이 막혀 더 못 가도 장소 점에서 이 안이면 도착(11-27 사용자 승인)
+TELEMETRY_S = 1.0        # 파이 화면에만 있던 것(관제 요약·구동·라이다·파이 상태)을 서버 화면으로(2026-12-13 사용자 결정)
 SCENE_S = 1.0            # 주행 AR용 장면(자세·경로·라이다 점·검출)을 올리는 간격(2026-11-25)
 PATH_FILE = os.path.expanduser('~/.local/state/smart-trash-bin/path.json')
 CAMERA_API = 'http://127.0.0.1:8767'
@@ -116,7 +117,7 @@ class Outbox:
 
 class Link:
     def __init__(self, base, device, token, outbox_path=None, status_source=None, boot_id=None,
-                 clock=time.monotonic, wall=time.time, geo_source=None, mission=None, seen_source=None):
+                 clock=time.monotonic, wall=time.time, geo_source=None, mission=None, seen_source=None, telemetry_source=None):
         self.base, self.device, self.token = base.rstrip('/'), device, token
         self.clock, self.wall = clock, wall
         self.status_source = status_source or (lambda: {})
@@ -136,6 +137,7 @@ class Link:
         self.saved_sent = set(); self.saved_seed = False
         self.mission = mission                # 미션 띄우기: mission(x, y, label) → pid (2단계). 없으면 go_to를 거절한다
         self.seen_source = seen_source        # 사람이 보이면 (jpeg, 상자)를 돌려주는 함수. 없으면 seen을 안 보낸다
+        self.telemetry_source = telemetry_source   # 1초마다 보낼 화면용 묶음(dict). 없으면 안 보낸다
         self.mission_proc = None
         self.mission_timeout_s = 600.0        # 미션 하나의 상한(주행기 자체 상한과 별개로 여기서도 끊는다)
         self.status_battery = None            # 마지막으로 본 배터리(단계로 go_to를 거절할 때 쓴다)
@@ -547,6 +549,17 @@ class Link:
             else:
                 self.stop.wait(back); back = min(back * 2, 10.0)
 
+    def telemetry_loop(self):
+        """규약 3.11 초안 — 서버가 파이 대시보드를 흡수하는 동안의 화면용 묶음. 서버가 받는 곳이 없으면(404) 쉬었다 다시."""
+        while not self.stop.is_set():
+            try:
+                b = self.telemetry_source()
+                if b:
+                    self._post_live('telemetry', b)
+            except Exception as e:
+                print(f'telemetry 실패: {type(e).__name__} {e}', flush=True)
+            self.stop.wait(TELEMETRY_S)
+
     def run(self):
         print(f'hello → {self.hello()}  (caps {self.caps_version}, 쌓인 것 {len(self.outbox.items)}건)', flush=True)
         loops = [self.status_loop, self.poll_loop] + ([self.map_loop, self.pose_loop] if self.geo else [])
@@ -554,10 +567,49 @@ class Link:
             loops.append(self.seen_loop)
         if self.geo:
             loops.append(self.scene_loop)
+        if self.telemetry_source:
+            loops.append(self.telemetry_loop)
         threads = [threading.Thread(target=f, daemon=True) for f in loops]
         for t in threads:
             t.start()
         return threads
+
+
+def telemetry_frame(overview='http://127.0.0.1:8769', power='http://127.0.0.1:8765', camera=CAMERA_API):
+    """파이 대시보드들이 이미 모은 것을 한 묶음으로(약 3~4 KB). 어느 하나가 꺼져 있으면 그 칸만 빠진다."""
+    def get(url):
+        try:
+            return json.load(urllib.request.urlopen(url, timeout=0.8))
+        except Exception:
+            return None
+    body = {'t': round(time.time(), 2)}
+    ov = get(overview + '/api/overview')
+    if ov:
+        body['summary'] = ov.get('state'); body['parts'] = ov.get('parts')
+        d = ov.get('drive') or {}
+        body['drive'] = {k: d.get(k) for k in ('v', 'w', 'cmd_v', 'cmd_w', 'nav_v', 'nav_w')}
+        m = ov.get('motor') or {}
+        body['motor'] = {k: m.get(k) for k in ('connected', 'encoder', 'rate', 'commanded')}
+        lid = ov.get('lidar') or {}
+        pts = lid.get('pts') or []
+        step = max(1, -(-len(pts) // 120))
+        body['lidar'] = {'ok': lid.get('ok'), 'hz': lid.get('hz'), 'valid': lid.get('valid'),
+                         'robot_xy': pts[::step][:120]}          # base_link 기준(x 앞, y 왼쪽, m) — 근접 레이더용
+        body['near_cm'] = ov.get('near_cm'); body['keepout'] = ov.get('keepout')
+        body['goals'] = ov.get('goals'); body['alerts'] = ov.get('alerts'); body['log'] = (ov.get('log') or [])[-10:]
+        b = ov.get('battery') or {}
+        body['battery'] = {k: b.get(k) for k in ('voltage', 'avg', 'tier', 'predicted_s_to_critical')}
+    pw = get(power + '/api/status')
+    if pw and pw.get('latest'):
+        L = pw['latest']; sy = L.get('system') or {}; rails = L.get('rails') or {}
+        body['pi'] = {'cpu_temp_c': sy.get('cpu_temp_c'), 'cpu_percent': sy.get('cpu_percent'), 'mem_percent': sy.get('mem_percent'),
+                      'disk_percent': sy.get('disk_percent'), 'ext5v_v': (rails.get('EXT5V_V') or {}).get('value'),
+                      'throttled': (L.get('throttled') or {}).get('bitmask'),
+                      'wifi_dbm': {k: v.get('level_dbm') for k, v in (L.get('wifi') or {}).items()}}
+    cam = get(camera + '/api/detect?peek=1')
+    if cam:
+        body['camera'] = {k: cam.get(k) for k in ('on', 'people', 'src', 'ms', 'age_s')}
+    return body if len(body) > 1 else None
 
 
 # ---- 로봇 상태 읽기(실행할 때만. 시험은 이 부분 없이 Link만 쓴다)
@@ -769,7 +821,8 @@ def main():
         return p
 
     state = RobotState(battery_stage)
-    link = Link(base, 'trashbin', token, os.path.join(STATE, 'server_outbox.jsonl'), state, geo_source=state, mission=spawn_mission, seen_source=seen_frame)
+    link = Link(base, 'trashbin', token, os.path.join(STATE, 'server_outbox.jsonl'), state, geo_source=state, mission=spawn_mission, seen_source=seen_frame,
+                telemetry_source=telemetry_frame)
     signal.signal(signal.SIGTERM, lambda *_: link.stop.set()); signal.signal(signal.SIGINT, lambda *_: link.stop.set())
     link.run()
     while not link.stop.is_set():

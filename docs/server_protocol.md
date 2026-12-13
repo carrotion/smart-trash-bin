@@ -193,6 +193,8 @@
 - 지금은 `kind: "people"`(사진 한 장 → 사람 수와 상자)만 있다. 엣지 우선 설계 7절에서 "버거움 + 통신 좋음"일 때만 쓴다.
 - 요청에 **`budget_ms`**(이만큼 안에 답이 와야 쓸모 있음)를 싣는다. 로봇은 보낸 때부터 자기 시계로 세고, 넘으면 답을 버리고 엣지에서 다시 한다. 서버는 늦었는지(`late`)를 알려 준다. [C1]
 - 사진은 서버도 로봇도 저장하지 않는다.
+- **답(people, 12-13 확정 요청)**: `{people, boxes:[{x1,y1,x2,y2,score}], ms, width, height, late}` — 상자는 보낸 사진의 픽셀 좌표, 사람이 없으면 `boxes: []`. 로봇은 `boxes` 칸이 있어야 서버 판정을 쓴다(없으면 엣지로 대신).
+- **사람 찾기는 서버에 맡긴다(12-13 사용자 결정)**: 로봇은 새 사진마다 한 장씩, 답을 받은 뒤 다음 장을 보낸다(많으면 초당 20~25장, `budget_ms` 300). 실패·늦음이면 5초, 상자 없음이면 1분 동안 엣지(0.5초마다)로 대신하고 다시 서버.
 
 ### 3.8 `seen` — 본 사람 (로봇 → 서버, 깊이 카메라를 단 뒤) [C12]
 
@@ -244,6 +246,25 @@
 **`hello`에는 넣지 않는다.** 지도는 능력이 아니라 상태라서, 능력 목록이 바뀌는 것처럼 다루지 않는다. 지금 쓰는 `map_id`는 `status.pose.map_id`로 알 수 있다.
 
 **로봇 쪽 구현**: 서버 쪽이 이 모양에 동의하면 `tools/server_link.py`에 붙인다(지도 저장·SLAM `/map` 구독·TF). 다음 단계(지나온 길, 목표, 금지 구역)는 이 둘이 돈 뒤에 정한다.
+
+### 3.10 `scene` — 주행 AR용 장면 (로봇 → 서버, 1초, 11-25 초안)
+
+- `{map_id, mode, pose, goal, path, scan, dets, camera}` — 자세·계획 경로·라이다 점(지도 좌표, 최대 150)·카메라 검출(지도 좌표)·카메라 기하. 지도 자세가 있을 때만(`tools/server_link.py` `scene_body`)
+
+### 3.11 `telemetry` — 화면용 묶음 (로봇 → 서버, 1초, 12-13 초안)
+
+파이 대시보드를 서버가 흡수하는 동안(엣지 우선 설계 8절) 파이 화면에만 있던 것을 보낸다. 받는 곳이 없으면(404) 로봇은 쉬었다 다시 보낸다.
+- `t`, `summary`(한 줄 상태와 등급), `parts`(부위별 점검: 전원·구동·라이다·위치 추정·자율주행·파이 — 판정·값·설명)
+- `drive`(v, w 실제 / cmd_v, cmd_w 명령 / nav_v, nav_w 주행기), `motor`(connected, encoder[4], rate[4], commanded)
+- `lidar`(ok, hz, valid, `robot_xy` — base_link 기준 점 최대 120개, 근접 레이더용), `near_cm`, `keepout`
+- `battery`(voltage, avg, tier, predicted_s_to_critical), `pi`(cpu_temp_c, cpu_percent, mem_percent, disk_percent, ext5v_v, throttled, wifi_dbm)
+- `camera`(on, people, src — server|edge, ms, age_s), `goals`·`alerts`·`log`(최근 것)
+- 크기 약 3.5 KB. 서버는 이력을 쌓아 그래프로 그린다(로봇은 이력을 보내지 않는다)
+
+### 3.12 `scan/frame` — 기록 주행의 사진 한 장 (로봇 → 서버, 11-28 서버 쪽과 정한 형식)
+
+- `{session, seq, t, place, moving, pose{x,y,yaw_deg}, jpeg_b64, scan?}` — `tools/house_tour.py`
+- **`scan`(12-13 추가, 서버 쪽 요청)**: 그 순간 라이다 점, 지도 좌표 `[[x,y],…]`, 3 m 안, 고르게 솎아 최대 60점(약 1 KB). 지도 자세가 없으면 칸을 뺀다(하위 호환)
 
 ## 4. 정할 값 — 파이에서 재서 정한다
 
