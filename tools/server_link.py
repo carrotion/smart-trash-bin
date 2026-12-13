@@ -570,7 +570,8 @@ class Link:
             try:
                 b = self.telemetry_source()
                 if b:
-                    self._post_live('telemetry', b)
+                    if self._post_live('telemetry', b) in ('backoff', 404):
+                        self._post_live('overview', b)       # 12-13: 서버가 먼저 연 이름 — telemetry가 열리면 저절로 그쪽만 쓴다
             except Exception as e:
                 print(f'telemetry 실패: {type(e).__name__} {e}', flush=True)
             self.stop.wait(TELEMETRY_S)
@@ -590,30 +591,29 @@ class Link:
         return threads
 
 
+def _thin(a, n):
+    if not isinstance(a, list) or len(a) <= n:
+        return a
+    st = -(-len(a) // n)
+    return a[::st][:n]
+
+
 def telemetry_frame(overview='http://127.0.0.1:8769', power='http://127.0.0.1:8765', camera=CAMERA_API):
-    """파이 대시보드들이 이미 모은 것을 한 묶음으로(약 3~4 KB). 어느 하나가 꺼져 있으면 그 칸만 빠진다."""
+    """규약 3.11 — 파이 관제(8769) /api/overview 형식 그대로를 줄여서(약 7 KB) + 파이 상태(pi) + 카메라 판정(camera).
+    12-13: 서버 화면(/robot)이 8769 사본이라 같은 형식을 쓴다 — 한 길로(서버 검토 R1)."""
     def get(url):
         try:
             return json.load(urllib.request.urlopen(url, timeout=0.8))
         except Exception:
             return None
-    body = {'t': round(time.time(), 2)}
     ov = get(overview + '/api/overview')
+    body = dict(ov) if ov else {}
     if ov:
-        body['summary'] = ov.get('state'); body['parts'] = ov.get('parts')
-        d = ov.get('drive') or {}
-        body['drive'] = {k: d.get(k) for k in ('v', 'w', 'cmd_v', 'cmd_w', 'nav_v', 'nav_w')}
-        m = ov.get('motor') or {}
-        body['motor'] = {k: m.get(k) for k in ('connected', 'encoder', 'rate', 'commanded')}
         lid = ov.get('lidar') or {}
-        pts = lid.get('pts') or []
-        step = max(1, -(-len(pts) // 120))
-        body['lidar'] = {'ok': lid.get('ok'), 'hz': lid.get('hz'), 'valid': lid.get('valid'),
-                         'robot_xy': pts[::step][:120]}          # base_link 기준(x 앞, y 왼쪽, m) — 근접 레이더용
-        body['near_cm'] = ov.get('near_cm'); body['keepout'] = ov.get('keepout')
-        body['goals'] = ov.get('goals'); body['alerts'] = ov.get('alerts'); body['log'] = (ov.get('log') or [])[-10:]
-        b = ov.get('battery') or {}
-        body['battery'] = {k: b.get(k) for k in ('voltage', 'avg', 'tier', 'predicted_s_to_critical')}
+        body['lidar'] = dict(lid, pts=_thin(lid.get('pts'), 40), near=_thin(lid.get('near'), 40))
+        d = ov.get('drive') or {}
+        body['drive'] = dict(d, hist=(d.get('hist') or [])[-60:])
+        body['batt_hist'] = _thin(ov.get('batt_hist'), 30)
     pw = get(power + '/api/status')
     if pw and pw.get('latest'):
         L = pw['latest']; sy = L.get('system') or {}; rails = L.get('rails') or {}
@@ -624,7 +624,10 @@ def telemetry_frame(overview='http://127.0.0.1:8769', power='http://127.0.0.1:87
     cam = get(camera + '/api/detect?peek=1')
     if cam:
         body['camera'] = {k: cam.get(k) for k in ('on', 'people', 'src', 'ms', 'age_s')}
-    return body if len(body) > 1 else None
+    if not body:
+        return None
+    body['format'] = 'overview-1'; body['sent_t'] = round(time.time(), 2)
+    return body
 
 
 # ---- 로봇 상태 읽기(실행할 때만. 시험은 이 부분 없이 Link만 쓴다)

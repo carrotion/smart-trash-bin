@@ -253,15 +253,13 @@
 
 - `{map_id, mode, pose, goal, path, scan, dets, camera}` — 자세·계획 경로·라이다 점(지도 좌표, 최대 150)·카메라 검출(지도 좌표)·카메라 기하. 지도 자세가 있을 때만(`tools/server_link.py` `scene_body`)
 
-### 3.11 `telemetry` — 화면용 묶음 (로봇 → 서버, 1초, 12-13 초안)
+### 3.11 `telemetry` — 화면용 묶음 (로봇 → 서버, 1초, 12-13)
 
-파이 대시보드를 서버가 흡수하는 동안(엣지 우선 설계 8절) 파이 화면에만 있던 것을 보낸다. 받는 곳이 없으면(404) 로봇은 쉬었다 다시 보낸다.
-- `t`, `summary`(한 줄 상태와 등급), `parts`(부위별 점검: 전원·구동·라이다·위치 추정·자율주행·파이 — 판정·값·설명)
-- `drive`(v, w 실제 / cmd_v, cmd_w 명령 / nav_v, nav_w 주행기), `motor`(connected, encoder[4], rate[4], commanded)
-- `lidar`(ok, hz, valid, `robot_xy` — base_link 기준 점 최대 120개, 근접 레이더용), `near_cm`, `keepout`
-- `battery`(voltage, avg, tier, predicted_s_to_critical), `pi`(cpu_temp_c, cpu_percent, mem_percent, disk_percent, ext5v_v, throttled, wifi_dbm)
-- `camera`(on, people, src — server|edge, ms, age_s), `goals`·`alerts`·`log`(최근 것)
-- 크기 약 3.5 KB. 서버는 이력을 쌓아 그래프로 그린다(로봇은 이력을 보내지 않는다)
+파이 대시보드를 서버가 흡수하는 동안(엣지 우선 설계 8절) 파이 화면에만 있던 것을 보낸다. 서버 관제 화면이 파이 관제(8769) 화면을 그대로 옮긴 것이라 **형식은 8769 `/api/overview` 그대로**(`format: "overview-1"`), 줄여서 보낸다 — 한 길로(서버 쪽 검토).
+- 줄이는 것: `lidar.pts`·`lidar.near` 각 최대 40점, `drive.hist` 최근 60, `batt_hist` 고르게 30. 약 7 KB(원본 27 KB)
+- 더하는 것: `pi`(cpu_temp_c, cpu_percent, mem_percent, disk_percent, ext5v_v, throttled, wifi_dbm), `camera`(on, people, src — server|edge, ms, age_s), `sent_t`
+- 받는 곳: `POST …/telemetry`. 그곳이 없으면(404) `POST …/overview`(서버가 먼저 연 이름)로 보낸다. 서버가 `telemetry`를 열면 저절로 그쪽만 쓴다
+- 서버는 이력을 줄여서 쌓는다(로봇은 이력을 따로 보내지 않는다)
 
 ### 3.12 `scan/frame` — 기록 주행의 사진 한 장 (로봇 → 서버, 11-28 서버 쪽과 정한 형식)
 
