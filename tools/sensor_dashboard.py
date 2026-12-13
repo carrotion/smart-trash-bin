@@ -742,10 +742,58 @@ cam = {"frame": None, "jpg": None, "n": 0, "info": None, "err": None, "on": Fals
 #   화면·검출을 찾는 요청이 오면 CAM_IDLE_S초 동안 켜 두고, 그동안 아무도 안 찾으면 카메라를 닫고 인식도 멈춘다.
 #   허브 카드(/api/status)와 서버 연결의 엿보기(/api/detect?peek=1)는 켜지 않는다.
 CAM_IDLE_S = 20.0
-# 12-13 지연 실측(평균 0.51초)의 첫째 병목이 판정 뒤 0.4초 쉼이었다 → 기본은 쉬지 않고 새 사진마다 판정, 카메라 30장/초.
-#   되돌리기: DET_SLEEP_S=0.4 CAM_FPS=10 (서비스 환경변수)
-DET_SLEEP_S = float(os.environ.get("DET_SLEEP_S", "0"))
+# 12-13 지연 실측: 0.4초 쉼 + 10장/초 → 장면→판정 평균 0.51초. 파이에서 쉼 없이 돌리면 0.28초지만 코어 2.1개.
+#   사용자 결정(12-13): 사람 찾기는 서버에 맡긴다(규약 3.7 infer, 왕복 약 35 ms). 새 사진마다 보내고,
+#   서버가 안 되거나 늦거나 상자를 안 주면 파이에서 대신 하되 예전처럼 쉬어 가며(부담 낮게).
+DET_MODE = os.environ.get("DET_MODE", "server")              # server | edge
+DET_SLEEP_S = float(os.environ.get("DET_SLEEP_S", "0.4"))    # 파이에서 판정한 뒤 쉼
 CAM_FPS = int(os.environ.get("CAM_FPS", "30"))
+SERVER_BUDGET_MS = int(os.environ.get("SERVER_BUDGET_MS", "300"))
+_srv = {"conf": None}
+
+
+def _server_conf():
+    """(주소, 토큰) — server_link와 같은 설정 파일(저장소 밖). 없으면 None."""
+    if _srv["conf"] is None:
+        try:
+            d = os.path.expanduser("~/.config/smart-trash-bin")
+            _srv["conf"] = (open(os.path.join(d, "server_url")).read().strip().rstrip("/"),
+                            open(os.path.join(d, "robot_token")).read().strip())
+        except Exception:
+            _srv["conf"] = False
+    return _srv["conf"] or None
+
+
+def _server_people(fr):
+    """서버 판정 한 번. 돌려줌: (상자 [[x1,y1,x2,y2,score,0]…] 또는 None, 이유, 왕복 ms)."""
+    import base64
+    conf = _server_conf()
+    if not conf:
+        return None, "설정 없음", 0.0
+    ok, buf = cv2.imencode(".jpg", fr, [cv2.IMWRITE_JPEG_QUALITY, 75])
+    body = json.dumps({"kind": "people", "jpeg": base64.b64encode(buf.tobytes()).decode(),
+                       "budget_ms": SERVER_BUDGET_MS}).encode()
+    req = urllib.request.Request(conf[0] + "/v1/robots/trashbin/infer", data=body, method="POST",
+                                 headers={"Authorization": "Bearer " + conf[1], "Content-Type": "application/json"})
+    t = time.perf_counter()
+    try:
+        d = json.loads(urllib.request.urlopen(req, timeout=SERVER_BUDGET_MS / 1000).read())
+    except Exception as e:
+        return None, f"연결 {type(e).__name__}", (time.perf_counter() - t) * 1000
+    ms = (time.perf_counter() - t) * 1000
+    if d.get("late") or ms > SERVER_BUDGET_MS:
+        return None, f"늦음 {ms:.0f} ms", ms
+    if "boxes" not in d:
+        return None, "서버 답에 상자 없음", ms
+    out = []
+    for b in d["boxes"] or []:                       # [x1,y1,x2,y2,score] 또는 {x1,y1,x2,y2,score} 또는 {box:[…], score}
+        if isinstance(b, dict):
+            xy = b.get("box") or [b.get("x1"), b.get("y1"), b.get("x2"), b.get("y2")]
+            sc = b.get("score", 1.0)
+        else:
+            xy, sc = b[:4], (b[4] if len(b) > 4 else 1.0)
+        out.append([float(xy[0]), float(xy[1]), float(xy[2]), float(xy[3]), float(sc), 0])
+    return out, "ok", ms
 cam_want = {"until": 0.0}
 
 
@@ -776,15 +824,9 @@ det = {"dets": [], "t": 0.0, "ms": 0.0, "people": 0}
 def _det_worker():
     """최신 화면을 받아 사람을 찾는다(3~4장/초). 잡는 스레드와 분리 — 잡는 쪽이 느려지지 않게(11-22)."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    try:
-        from camera_detect import Detector
-        d = Detector()
-    except Exception as e:
-        with det_lock:
-            det["ms"] = -1.0
-        print(f'사람 인식 비활성: {type(e).__name__} {e}', flush=True)
-        return
+    d = None                                             # 파이 판정기 — 서버가 안 될 때 처음 필요해지면 연다
     last_t = None
+    srv_off_until = 0.0; src_was = None
     while True:
         if not _cam_wanted():
             time.sleep(0.5); continue
@@ -796,18 +838,37 @@ def _det_worker():
             time.sleep(0.005); continue                  # 같은 사진을 두 번 보지 않는다 — 새 사진을 기다린다
         last_t = t_fr
         t0 = time.time()
-        try:
-            ds = d.detect(fr)
-        except Exception:
-            ds = []
+        ds = None; why = "edge 고정"
+        if DET_MODE == "server" and t0 >= srv_off_until:
+            ds, why, ms = _server_people(fr)
+            if ds is None:                               # 상자를 안 주면 1분, 연결·늦음이면 5초 뒤 다시 서버
+                srv_off_until = time.time() + (60.0 if "상자" in why else 5.0)
+        src = "server" if ds is not None else "edge"
+        if ds is None:
+            if d is None:
+                try:
+                    from camera_detect import Detector
+                    d = Detector()
+                except Exception as e:
+                    with det_lock:
+                        det["ms"] = -1.0
+                    print(f'사람 인식 비활성: {type(e).__name__} {e}', flush=True)
+                    return
+            try:
+                ds = d.detect(fr)
+            except Exception:
+                ds = []
+            ms = (time.time() - t0) * 1000
+        if src != src_was:
+            print(f'사람 찾기: {"서버" if src == "server" else "파이(" + why + ")"}', flush=True); src_was = src
         with det_lock:
             det['brightness'] = round(float(fr[::8, ::8].mean()), 1)   # 어두우면 카메라 판단을 믿지 않는다(11-25 드레스룸)
-            det.update(dets=ds, t=time.time(), ms=(time.time() - t0) * 1000, frame_t=t_fr,
+            det.update(dets=ds, t=time.time(), ms=ms, frame_t=t_fr, src=src,
                        people=sum(1 for x in ds if x[5] == 0))
         with state_lock:
             state["camera"] = dict(state.get("camera") or {}, connected=True, n=cam.get("n", 0), people=det["people"])
-        if DET_SLEEP_S > 0:
-            time.sleep(DET_SLEEP_S)  # 11-25~12-13: 0.4(2장/초) — 부담을 낮추려고. 12-13부터 기본 0(위 DET_SLEEP_S)
+        if src == "edge" and DET_SLEEP_S > 0:
+            time.sleep(DET_SLEEP_S)  # 파이에서 할 때만 쉰다(부담) — 서버는 새 사진마다
 
 
 def _det_start():
@@ -941,7 +1002,7 @@ class Handler(BaseHTTPRequestHandler):
                 ds = [dict(x1=round(d[0]), y1=round(d[1]), x2=round(d[2]), y2=round(d[3]),
                            score=round(d[4], 3), cls=int(d[5]), name=(__import__('camera_detect').COCO[int(d[5])])) for d in det["dets"]]
                 self._send(200, json.dumps({"people": det["people"], "ms": round(det["ms"], 1), "brightness": det.get("brightness"),
-                                            "age_s": round(time.time() - det["t"], 2), "t": det["t"], "frame_t": det.get("frame_t"), "on": bool(cam.get("on")),
+                                            "age_s": round(time.time() - det["t"], 2), "t": det["t"], "frame_t": det.get("frame_t"), "src": det.get("src"), "on": bool(cam.get("on")),
                                             "dets": ds if cam.get("on") else []},
                                            ensure_ascii=False).encode("utf-8"), "application/json")
         elif self.path == "/api/camera":
