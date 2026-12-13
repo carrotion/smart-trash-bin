@@ -742,6 +742,10 @@ cam = {"frame": None, "jpg": None, "n": 0, "info": None, "err": None, "on": Fals
 #   화면·검출을 찾는 요청이 오면 CAM_IDLE_S초 동안 켜 두고, 그동안 아무도 안 찾으면 카메라를 닫고 인식도 멈춘다.
 #   허브 카드(/api/status)와 서버 연결의 엿보기(/api/detect?peek=1)는 켜지 않는다.
 CAM_IDLE_S = 20.0
+# 12-13 지연 실측(평균 0.51초)의 첫째 병목이 판정 뒤 0.4초 쉼이었다 → 기본은 쉬지 않고 새 사진마다 판정, 카메라 30장/초.
+#   되돌리기: DET_SLEEP_S=0.4 CAM_FPS=10 (서비스 환경변수)
+DET_SLEEP_S = float(os.environ.get("DET_SLEEP_S", "0"))
+CAM_FPS = int(os.environ.get("CAM_FPS", "30"))
 cam_want = {"until": 0.0}
 
 
@@ -780,14 +784,17 @@ def _det_worker():
             det["ms"] = -1.0
         print(f'사람 인식 비활성: {type(e).__name__} {e}', flush=True)
         return
+    last_t = None
     while True:
         if not _cam_wanted():
             time.sleep(0.5); continue
         with cam_lock:
-            fr = None if cam.get("frame") is None else cam["frame"].copy()
             t_fr = cam.get("t")                          # 이 판정이 본 사진이 찍힌(받은) 시각 — 지연 재기용(12-13)
+            fresh = cam.get("frame") is not None and t_fr != last_t
+            fr = cam["frame"].copy() if fresh else None
         if fr is None:
-            time.sleep(0.2); continue
+            time.sleep(0.005); continue                  # 같은 사진을 두 번 보지 않는다 — 새 사진을 기다린다
+        last_t = t_fr
         t0 = time.time()
         try:
             ds = d.detect(fr)
@@ -799,7 +806,8 @@ def _det_worker():
                        people=sum(1 for x in ds if x[5] == 0))
         with state_lock:
             state["camera"] = dict(state.get("camera") or {}, connected=True, n=cam.get("n", 0), people=det["people"])
-        time.sleep(0.4)          # 2장/초 안팎(11-25: 3~4장/초에서 줄임 — 켜져 있는 동안의 부담도 낮춘다)
+        if DET_SLEEP_S > 0:
+            time.sleep(DET_SLEEP_S)  # 11-25~12-13: 0.4(2장/초) — 부담을 낮추려고. 12-13부터 기본 0(위 DET_SLEEP_S)
 
 
 def _det_start():
@@ -816,7 +824,7 @@ def _cam_open():
     if not cap.isOpened():
         cap.release(); return None
     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640); cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480); cap.set(cv2.CAP_PROP_FPS, 10)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640); cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480); cap.set(cv2.CAP_PROP_FPS, CAM_FPS)
     with cam_lock:
         cam["info"] = {"w": int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), "h": int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
                        "fps": float(cap.get(cv2.CAP_PROP_FPS))}

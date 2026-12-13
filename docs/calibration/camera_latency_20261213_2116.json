@@ -1,0 +1,52 @@
+{
+ "flips": 59,
+ "camera_ms": {
+  "n": 59,
+  "min": 51,
+  "med": 104,
+  "mean": 109,
+  "max": 184
+ },
+ "to_detect_ms": {
+  "n": 59,
+  "min": 188,
+  "med": 278,
+  "mean": 279,
+  "max": 411
+ },
+ "detect_cycle_ms": {
+  "n": 654,
+  "min": 72,
+  "med": 91,
+  "mean": 92,
+  "max": 142
+ },
+ "inference_ms": {
+  "n": 655,
+  "min": 72,
+  "med": 90,
+  "mean": 91,
+  "max": 142
+ },
+ "frame_age_at_result_ms": {
+  "n": 655,
+  "min": 81,
+  "med": 126,
+  "mean": 127,
+  "max": 190
+ },
+ "frame_interval_ms": {
+  "n": 1020,
+  "min": 24,
+  "med": 64,
+  "mean": 59,
+  "max": 82
+ },
+ "sync_rtt_ms": 16.2,
+ "brightness": [
+  16,
+  253
+ ],
+ "dashboard_cores": 2.32,
+ "when": "2026-12-13 21:16:46"
+}

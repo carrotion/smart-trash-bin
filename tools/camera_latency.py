@@ -71,7 +71,7 @@ def poll_frames():
                 frames.append((t, float(g[h // 4:3 * h // 4, w // 4:3 * w // 4].mean())))
         except Exception:
             time.sleep(0.2)
-        time.sleep(0.02)
+        time.sleep(0.003)                      # 30장/초도 놓치지 않게(12-13)
 
 
 def poll_dets():
@@ -84,6 +84,15 @@ def poll_dets():
         except Exception:
             time.sleep(0.2)
         time.sleep(0.02)
+
+
+def cpu_s(pid):
+    """그 프로세스가 지금까지 쓴 CPU 초(모든 스레드 합)."""
+    try:
+        f = open(f'/proc/{pid}/stat').read().rsplit(')', 1)[1].split()
+        return (int(f[11]) + int(f[12])) / os.sysconf('SC_CLK_TCK')
+    except Exception:
+        return None
 
 
 def stats(xs):
@@ -130,6 +139,7 @@ def analyse():
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--secs', type=float, default=60); ap.add_argument('--port', type=int, default=8771)
+    ap.add_argument('--pid', type=int, help='CPU를 잴 프로세스(센서 대시보드). 주면 측정 동안 평균 코어 수를 남긴다')
     a = ap.parse_args()
     srv = ThreadingHTTPServer(('0.0.0.0', a.port), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -146,11 +156,15 @@ def main():
             break
     del frames[:]; del dets[:]
     print(f'깜빡임 보임 — {a.secs:.0f}초 잽니다', flush=True)
+    c0, w0 = (cpu_s(a.pid) if a.pid else None), time.time()
     end = time.time() + a.secs
     while time.time() < end:
         time.sleep(5); print(f'  사진 {len(frames)} 판정 {len(dets)}', flush=True)
     stop.set(); srv.shutdown()
-    r = analyse(); r['when'] = time.strftime('%Y-%m-%d %H:%M:%S')
+    r = analyse()
+    if c0 is not None:
+        r['dashboard_cores'] = round((cpu_s(a.pid) - c0) / (time.time() - w0), 2)   # 대시보드 전체(카메라·판정·화면 인코딩 포함)
+    r['when'] = time.strftime('%Y-%m-%d %H:%M:%S')
     print(json.dumps(r, ensure_ascii=False, indent=1))
     out = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'docs', 'calibration',
                        'camera_latency_' + time.strftime('%Y%m%d_%H%M') + '.json')
