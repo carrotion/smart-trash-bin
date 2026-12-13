@@ -745,6 +745,15 @@ CAM_IDLE_S = 20.0
 cam_want = {"until": 0.0}
 
 
+def _cam_dev():
+    """USB 카메라 장치 경로. 다시 꽂으면 번호가 video0→video1로 바뀐다(12-13) — 고유 이름(by-id)으로 찾는다."""
+    import glob
+    ids = sorted(glob.glob("/dev/v4l/by-id/*-video-index0"))
+    if ids:
+        return ids[0]
+    return "/dev/video0" if os.path.exists("/dev/video0") else None
+
+
 def _cam_wanted():
     return time.time() < cam_want["until"]
 
@@ -793,13 +802,18 @@ def _det_worker():
 
 
 def _det_start():
-    if _det_thread["t"] is None and os.path.exists("/dev/video0"):
+    if _det_thread["t"] is None and _cam_dev():
         _det_thread["t"] = threading.Thread(target=_det_worker, daemon=True)
         _det_thread["t"].start()
 
 
 def _cam_open():
-    cap = cv2.VideoCapture("/dev/video0", cv2.CAP_V4L2)
+    dev = _cam_dev()
+    if dev is None:
+        return None
+    cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
+    if not cap.isOpened():
+        cap.release(); return None
     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640); cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480); cap.set(cv2.CAP_PROP_FPS, 10)
     with cam_lock:
@@ -826,12 +840,24 @@ def _cam_worker():
                 print('카메라 끔(찾는 요청 없음)', flush=True)
             time.sleep(0.5); continue
         if cap is None:
-            cap = _cam_open(); print('카메라 켬', flush=True)
+            cap = _cam_open()
+            if cap is None:
+                with cam_lock:
+                    cam["err"] = "no device"
+                time.sleep(2.0); continue
+            fails = 0; print(f'카메라 켬 {_cam_dev()}', flush=True)
         ok, fr = cap.read(); t_read = time.time()       # 찍힌 시각(대략) — 주행 AR 지연 재기용, X-Frame-T로 알려 준다(11-28)
         if not ok or fr is None:
             with cam_lock:
                 cam["err"] = "read failed"
+            fails += 1
+            if fails >= 6:                              # 약 3초 못 읽으면 선이 빠진 것 — 닫고 다시 연다(12-13: 다시 꽂아도 안 돌아왔다)
+                cap.release(); cap = None
+                with cam_lock:
+                    cam.update(frame=None, jpg=None, on=False)
+                print('카메라 읽기 실패 — 닫고 다시 찾음', flush=True)
             time.sleep(0.5); continue
+        fails = 0
         with det_lock:
             ds = list(det["dets"]) if time.time() - det["t"] < 1.5 else []
         # 11-28: 예전엔 상자를 fr 자체에 그려 cam["frame"]에 넣었다 → `?raw=1`(기록 주행·보정)과 검출기 입력에도 상자가 들어갔다.
@@ -853,7 +879,7 @@ def _cam_worker():
 
 
 def _cam_start():
-    if _cam_thread["t"] is None and os.path.exists("/dev/video0"):
+    if _cam_thread["t"] is None and _cam_dev():
         _cam_thread["t"] = threading.Thread(target=_cam_worker, daemon=True)
         _cam_thread["t"].start()
 
@@ -926,14 +952,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"not found", "text/plain")
 
     def _send_camera_info(self):
-        if not os.path.exists("/dev/video0"):
-            self._send(503, json.dumps({"ok": False, "error": "카메라 없음(/dev/video0)"}).encode(), "application/json")
+        dev = _cam_dev()
+        if dev is None:
+            self._send(503, json.dumps({"ok": False, "error": "카메라 없음(USB에 안 잡힘)"}, ensure_ascii=False).encode(), "application/json")
             return
         with cam_lock:
             info = dict(cam.get("info") or {})
         with det_lock:
             info.update(people=det["people"], detect_ms=round(det["ms"], 1) if det["ms"] >= 0 else None)
-        self._send(200, json.dumps(dict(ok=True, device="/dev/video0", stream="/camera.mjpg", **info), ensure_ascii=False).encode(), "application/json")
+        self._send(200, json.dumps(dict(ok=True, device=dev, stream="/camera.mjpg", **info), ensure_ascii=False).encode(), "application/json")
 
     def _send_camera_jpeg(self):
         """가장 최근 한 장(JPEG). ?save=1이면 파일로 남긴다."""
