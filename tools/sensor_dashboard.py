@@ -704,7 +704,7 @@ tick();
     if (!on) return;                       // 꺼져 있으면 상태도 묻지 않는다(묻기만 해도 켜질 수 있게 두지 않음)
     try {
       const r = await (await fetch('/api/detect?peek=1')).json();
-      info = `640×480 · 사람 ${r.people ?? 0}명` + (r.ms ? ` · 인식 ${Math.round(r.ms)}ms` : '') + (r.brightness != null ? ` · 밝기 ${Math.round(r.brightness)}` : '');
+      info = `사람 ${r.people ?? 0}명` + (r.ms ? ` · 인식 ${Math.round(r.ms)}ms` : '') + (r.brightness != null ? ` · 밝기 ${Math.round(r.brightness)}` : '');
     } catch (e) { info = ''; }
   }
   setInterval(camTick, 3000);
@@ -770,6 +770,9 @@ def _server_people(fr):
     conf = _server_conf()
     if not conf:
         return None, "설정 없음", 0.0
+    k = max(1.0, fr.shape[1] / 640.0)                # 사람 찾기에는 가로 640이면 된다 — 장마다 보내므로 Wi-Fi를 아낀다(12-19)
+    if k > 1.0:
+        fr = cv2.resize(fr, (640, int(round(fr.shape[0] / k))), interpolation=cv2.INTER_AREA)
     ok, buf = cv2.imencode(".jpg", fr, [cv2.IMWRITE_JPEG_QUALITY, 75])
     body = json.dumps({"kind": "people", "jpeg": base64.b64encode(buf.tobytes()).decode(),
                        "budget_ms": SERVER_BUDGET_MS}).encode()
@@ -792,18 +795,29 @@ def _server_people(fr):
             sc = b.get("score", 1.0)
         else:
             xy, sc = b[:4], (b[4] if len(b) > 4 else 1.0)
-        out.append([float(xy[0]), float(xy[1]), float(xy[2]), float(xy[3]), float(sc), 0])
+        out.append([float(xy[0]) * k, float(xy[1]) * k, float(xy[2]) * k, float(xy[3]) * k, float(sc), 0])
     return out, "ok", ms
 cam_want = {"until": 0.0}
+
+
+def _pi_cam_present():
+    """파이 카메라(리본 케이블)가 붙었나. PI_CAM=1/0으로 정할 수 있다(가상 카메라 시험용). 부팅 직후엔 드라이버가 늦을 수 있어 그때그때 본다."""
+    e = os.environ.get("PI_CAM")
+    if e in ("0", "1"):
+        return e == "1"
+    import pi_camera
+    return pi_camera.present()
 
 
 def _cam_dev():
     """USB 카메라 장치 경로. 다시 꽂으면 번호가 video0→video1로 바뀐다(12-13) — 고유 이름(by-id)으로 찾는다."""
     import glob
+    if _pi_cam_present():                                     # 파이 카메라가 먼저(12-19). 이때 /dev/video0은 센서 날것이라 열면 안 된다
+        return "picamera"
     ids = sorted(glob.glob("/dev/v4l/by-id/*-video-index0"))
     if ids:
         return ids[0]
-    return "/dev/video0" if os.path.exists("/dev/video0") else None
+    return None                                          # 번호로 열지 않는다(파이 5의 /dev/video*는 대부분 카메라가 아니다)
 
 
 def _cam_wanted():
@@ -881,6 +895,15 @@ def _cam_open():
     dev = _cam_dev()
     if dev is None:
         return None
+    if dev == "picamera":
+        try:
+            from pi_camera import PiCam
+            cap = PiCam()
+        except Exception as e:
+            print(f'파이 카메라 열기 실패: {type(e).__name__} {e}', flush=True); return None
+        with cam_lock:
+            cam["info"] = {"w": cap.w, "h": cap.h, "fps": cap.fps}; cam["on"] = True
+        return cap
     cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
     if not cap.isOpened():
         cap.release(); return None
@@ -916,7 +939,8 @@ def _cam_worker():
                     cam["err"] = "no device"
                 time.sleep(2.0); continue
             fails = 0; print(f'카메라 켬 {_cam_dev()}', flush=True)
-        ok, fr = cap.read(); t_read = time.time()       # 찍힌 시각(대략) — 주행 AR 지연 재기용, X-Frame-T로 알려 준다(11-28)
+        r = cap.read(); ok, fr = r[0], r[1]
+        t_read = r[2] if len(r) > 2 else time.time()    # 파이 카메라는 센서가 알려 준 시각, 웹캠은 받은 시각. 찍힌 시각(대략) — 주행 AR 지연 재기용, X-Frame-T로 알려 준다(11-28)
         if not ok or fr is None:
             with cam_lock:
                 cam["err"] = "read failed"
@@ -928,24 +952,34 @@ def _cam_worker():
                 print('카메라 읽기 실패 — 닫고 다시 찾음', flush=True)
             time.sleep(0.5); continue
         fails = 0
-        with det_lock:
-            ds = list(det["dets"]) if time.time() - det["t"] < 1.5 else []
-        # 11-28: 예전엔 상자를 fr 자체에 그려 cam["frame"]에 넣었다 → `?raw=1`(기록 주행·보정)과 검출기 입력에도 상자가 들어갔다.
-        #   상자는 보여 주는 jpg에만 그리고, frame은 카메라 원본 그대로 둔다
-        view = fr
-        if ds:
-            from camera_detect import COCO
-            view = fr.copy()
-            for x1, y1, x2, y2, sc, c in ds:
-                cv2.rectangle(view, (int(x1), int(y1)), (int(x2), int(y2)), (60, 200, 60), 2)
-                cv2.putText(view, f'{COCO[c]} {sc:.2f}', (int(x1), max(12, int(y1) - 6)),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (60, 200, 60), 1, cv2.LINE_AA)
-        ok2, buf = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 75])
         with cam_lock:
-            cam["frame"] = fr; cam["jpg"] = buf.tobytes() if ok2 else cam["jpg"]; cam["n"] += 1; cam["err"] = None
+            cam["frame"] = fr; cam["n"] += 1; cam["err"] = None
             cam["t"] = t_read
         with state_lock:
             state["camera"] = {"connected": True, "n": cam["n"]}
+
+
+def _view_jpg():
+    """사람 상자를 그린 보여 주기용 한 장 (jpg, 번호). 보는 이가 있을 때만 만든다 — 예전엔 장마다 만들었다(12-19).
+    11-28: 상자는 여기에만 그리고 cam["frame"]은 원본 그대로 둔다(`?raw=1`과 검출기 입력에 상자가 들어갔던 일)."""
+    with cam_lock:
+        fr = cam.get("frame"); n = cam.get("n")
+        if fr is None or cam.get("jpg_n") == n:
+            return cam.get("jpg") if fr is not None else None, n
+    with det_lock:
+        ds = list(det["dets"]) if time.time() - det["t"] < 1.5 else []
+    if ds:
+        from camera_detect import COCO
+        fr = fr.copy()
+        for x1, y1, x2, y2, sc, c in ds:
+            cv2.rectangle(fr, (int(x1), int(y1)), (int(x2), int(y2)), (60, 200, 60), 2)
+            cv2.putText(fr, f'{COCO[c]} {sc:.2f}', (int(x1), max(12, int(y1) - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (60, 200, 60), 1, cv2.LINE_AA)
+    ok, buf = cv2.imencode(".jpg", fr, [cv2.IMWRITE_JPEG_QUALITY, 75])
+    if not ok:
+        return None, n
+    with cam_lock:
+        cam.update(jpg=buf.tobytes(), jpg_n=n)
+    return buf.tobytes(), n
 
 
 def _cam_start():
@@ -1049,8 +1083,7 @@ class Handler(BaseHTTPRequestHandler):
             cv2.imwrite(name, fr, [cv2.IMWRITE_JPEG_QUALITY, 92])
             self._send(200, json.dumps({"ok": True, "file": name, "w": fr.shape[1], "h": fr.shape[0]}, ensure_ascii=False).encode(), "application/json")
             return
-        with cam_lock:
-            jpg = cam.get("jpg")                             # 상자를 그린 보여 주기용(11-28부터 frame은 원본)
+        jpg = _view_jpg()[0]                                 # 상자를 그린 보여 주기용(11-28부터 frame은 원본)
         if jpg:
             self._send(200, jpg, "image/jpeg"); return
         ok, buf = cv2.imencode(".jpg", fr, [cv2.IMWRITE_JPEG_QUALITY, 85])
@@ -1061,8 +1094,8 @@ class Handler(BaseHTTPRequestHandler):
         fr = _cam_latest(6.0, who=f"{self.client_address[0]} {self.path[:30]}")
         if fr is None:
             self._send(503, json.dumps({"ok": False, "error": "카메라 화면이 아직 없다"}, ensure_ascii=False).encode(), "application/json"); return
-        from camera_detect import rectify
-        ok, buf = cv2.imencode(".jpg", rectify(fr), [cv2.IMWRITE_JPEG_QUALITY, 92])
+        from camera_detect import rectify, geom_ready
+        ok, buf = cv2.imencode(".jpg", rectify(fr) if geom_ready() else fr, [cv2.IMWRITE_JPEG_QUALITY, 92])
         self._send(200, buf.tobytes(), "image/jpeg")
 
     def _stream_camera(self, rect=False):
@@ -1078,11 +1111,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             while True:
                 _want_camera()
-                with cam_lock:
-                    jpg = cam.get("jpg"); n = cam.get("n"); fr = cam.get("frame") if rect else None
+                if rect:
+                    with cam_lock:
+                        jpg = None; n = cam.get("n"); fr = cam.get("frame")
+                else:
+                    (jpg, n), fr = _view_jpg(), None
                 if rect and fr is not None and n != last:
-                    from camera_detect import rectify
-                    ok, b = cv2.imencode(".jpg", rectify(fr), [cv2.IMWRITE_JPEG_QUALITY, 85])
+                    from camera_detect import rectify, geom_ready
+                    ok, b = cv2.imencode(".jpg", rectify(fr) if geom_ready() else fr, [cv2.IMWRITE_JPEG_QUALITY, 85])
                     jpg = b.tobytes() if ok else None
                 if jpg and n != last:
                     last = n

@@ -544,9 +544,10 @@ class Link:
         try:                                             # 11-28: 깔끔한 카메라 화면과 그 기하 — 관제소가 경로·사람을 겹쳐 그릴 때 쓴다
             import camera_detect
             r = camera_detect.rect_geom()
-            body['camera'] = {'stream': '/camera_rect.mjpg', 'still': '/camera_rect.jpg', 'w': 640, 'h': 480,
-                              'fx': round(r['fx'], 1), 'fy': round(r['f'], 1), 'cx': r['cx'], 'cy': r['cy'],
-                              'pitch_up_deg': r['pitch_up_deg'], 'height_m': r['h'], 'x_cam_m': 0.0}
+            if camera_detect.geom_ready():               # 렌즈를 재지 않은 카메라의 기하는 보내지 않는다(12-19)
+                body['camera'] = {'stream': '/camera_rect.mjpg', 'still': '/camera_rect.jpg', 'w': 640, 'h': 480,
+                                  'fx': round(r['fx'], 1), 'fy': round(r['f'], 1), 'cx': r['cx'], 'cy': r['cy'],
+                                  'pitch_up_deg': r['pitch_up_deg'], 'height_m': r['h'], 'x_cam_m': 0.0}
         except Exception:
             pass
         return body

@@ -161,7 +161,7 @@ def camera_info():
     last = C.GEOM_HISTORY[-1] if C.GEOM_HISTORY else {}
     return dict(pitch_up_deg=p, height_m=C.GEOM['h'], f_px=C.GEOM['f'], fx_px=C.GEOM.get('fx'), cx=C.GEOM['cx'], cy=C.GEOM['cy'], dist=C.GEOM.get('dist'),
                 geometry_file=last.get('file') if p is not None and last.get('pitch_up_deg') == p else None,
-                note=None if p is not None else '2026-11-28 오전 기록 주행(10:29 끝) 뒤 사용자가 각도를 위로 올림 — 기울기 아직 안 잼')
+                note=None if p is not None else '카메라를 바꾼 뒤 렌즈·기울기를 아직 안 잼 — f_px·cx·cy·dist는 옛 웹캠 값이라 쓰지 말 것')
 
 
 def main():

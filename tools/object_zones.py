@@ -239,6 +239,8 @@ def main():
             nxt = time.time() + PERIOD
             if 'map' not in got or 'scan' not in got:
                 continue
+            if not camera_detect.geom_ready():
+                say('카메라 렌즈·기울기를 아직 안 쟀다 — 자동 구역을 만들지 않는다'); nxt = time.time() + 5; continue
             if K is None:
                 K = Tracker(pose_check.Field.from_msg(got['map']), camera_detect.GEOM)      # 저장 지도 — 도중에 바뀌지 않는다
             sc = got['scan']; ts = sc.header.stamp.sec + sc.header.stamp.nanosec * 1e-9; p = pose(ts) or pose(ts - 0.1)
@@ -262,7 +264,7 @@ def main():
                         if not d.get('labels_used'):
                             off = time.time() + RECHECK_S; say('서버가 이름을 지정해 찾기를 아직 못 한다 — 구역을 만들지 않는다')
                         elif not d.get('late'):
-                            say('물건 찾기 켜짐'); K.observe(pc, pts, parse(d), tf)
+                            say('물건 찾기 켜짐'); K.observe(pc, pts, parse(d), tf, camera_detect.GEOM.get('w', 640))
                 except Exception as e:
                     off = time.time() + 5; say(f'카메라·서버 안 됨({type(e).__name__}) — 있던 구역은 그대로 둔다')
             z = K.zones()
