@@ -144,6 +144,7 @@ class Link:
         self.lock = threading.Lock(); self.stop = threading.Event(); self.doing = None
         self.geo = geo_source                 # 지도·자리(map_snapshot(), moving(), pose()) — 규약 3.9. 없으면 지도·자리를 올리지 않는다
         self.map_sent = {}                    # map_id → (map_version, 내용 해시)
+        self.faces = {}                       # 이름 → (마지막으로 본 시각(clock), 닮은 정도). 메모리에만 둔다
         self.backoff = {}                     # 받는 곳 이름 → 이 시각(clock)까지 쉼
         self.started_at = self.wall()          # 이 프로세스가 켜진 때(저장 지도는 그 뒤에 바뀐 것만 올린다)
         self.saved_sent = set(); self.saved_seed = False
@@ -385,10 +386,25 @@ class Link:
     def _post_live(self, leaf, body):
         if self.clock() < self.backoff.get(leaf, 0):
             return 'backoff'
-        code = self.call('POST', self.path(leaf), body)[0]
+        code, ans = self.call('POST', self.path(leaf), body)[:2]
         if code == 404:
             self.backoff[leaf] = self.clock() + NOT_FOUND_BACKOFF_S
+        if leaf == 'seen' and code == 200 and isinstance(ans, dict):
+            self.on_faces(ans.get('faces') or [])
         return code
+
+    def on_faces(self, faces):
+        """`seen`의 답(12-19). 이름이 있으면 아는 사람, 없으면 모르는 얼굴. 같은 사람이 이어 보이면 10초에 한 번만 로그에 남긴다."""
+        now = self.clock()
+        for f in faces:
+            name = f.get('name') or '모르는 사람'; last = self.faces.get(name)
+            self.faces[name] = (now, f.get('score'))
+            if last is None or now - last[0] > 10.0:
+                print(f'얼굴: {name} (닮은 정도 {f.get("score")})', flush=True)
+
+    def recent_faces(self, within_s=10.0):
+        now = self.clock()
+        return [{'name': k, 'score': s, 'age_s': round(now - t, 1)} for k, (t, s) in self.faces.items() if now - t <= within_s]
 
     def send_map(self, snap):
         """snap = {map_id, kind, resolution, origin, width, height, png}. 내용이 같으면 보내지 않는다."""
@@ -570,6 +586,8 @@ class Link:
             try:
                 b = self.telemetry_source()
                 if b:
+                    if self.recent_faces():
+                        b.setdefault('camera', {})['faces'] = self.recent_faces()
                     if self._post_live('telemetry', b) in ('backoff', 404):
                         self._post_live('overview', b)       # 12-13: 서버가 먼저 연 이름 — telemetry가 열리면 저절로 그쪽만 쓴다
             except Exception as e:
@@ -819,10 +837,9 @@ def main():
             h, w = fr.shape[:2]
             x1, y1 = max(0, int(q['x1'])), max(0, int(q['y1']))
             x2, y2 = min(w, int(q['x2'])), min(h, int(q['y2']))
-            cut = fr[y1:y1 + max(1, int((y2 - y1) * 0.45)), x1:x2]      # 사람 상자의 위쪽 절반 ≈ 얼굴 부분
-            if cut.size == 0:
-                return None
-            ok, buf = cv2.imencode('.jpg', cut, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            # 12-19: 상자 위쪽 절반만 잘라 보냈더니 얼굴이 보이는 사진 3장에서 이름이 한 번도 안 나왔다(사진 전체로는 2장). 사람 상자가
+            #   몸 쪽으로 치우치면 얼굴이 잘려 나간다 → 사람이 보일 때 사진 전체를 보낸다(사람 찾기에도 이미 같은 사진이 같은 집 서버로 간다)
+            ok, buf = cv2.imencode('.jpg', fr, [cv2.IMWRITE_JPEG_QUALITY, 90])
             return (buf.tobytes(), {'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2, 'score': q['score'], 'frame': [w, h], 't': time.monotonic()}) if ok else None
         except Exception:
             return None

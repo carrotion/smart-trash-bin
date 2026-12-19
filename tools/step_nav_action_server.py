@@ -215,13 +215,18 @@ def main():
 
     out = os.path.join(REPO, 'docs/calibration', f'step_nav_server_{time.strftime("%Y%m%d_%H%M%S")}{("_" + a.label) if a.label else ""}.jsonl')
     print(f'주행기 액션 서버 `{a.action}` 대기 — 기록 {out}', flush=True)
-    k = 0
+    k = 0; idle_from = time.monotonic()
     try:
         while rclpy.ok():
+            # 12-19 CPU 절감: 목표가 없는 동안은 센서 값을 꺼내 보지 않는다(전에는 쉬면서도 초당 약 200개를 처리해 코어 0.29개를 썼다).
             try:
-                x, y, done, box, area, yaw, ov = jobs.get_nowait()
+                x, y, done, box, area, yaw, ov = jobs.get(timeout=0.2)
             except queue.Empty:
-                nav.spin(0.05); continue
+                continue
+            if time.monotonic() - idle_from > 0.5:
+                if not nav.catch_up():
+                    print('   ❌ 라이다 값이 안 온다 — 출발하지 않음', flush=True)
+                    box['r'] = dict(ok=False, msg='라이다 값이 안 옴', steps=0, secs=0.0, final_err_m=float('nan')); done.set(); continue
             k += 1; nav.cancel = False; nlog = len(nav.log)
             here = nav.map_pose()
             print(f'[목표 {k}] ({x:+.2f},{y:+.2f})' + (f' ← 지금 ({here[0]:+.2f},{here[1]:+.2f}), {math.hypot(x - here[0], y - here[1]):.2f} m' if here else ''), flush=True)
@@ -262,7 +267,7 @@ def main():
             with open(out, 'a') as f:
                 f.write(json.dumps(dict(k=k, t=round(time.time(), 1), goal=(x, y), start=here, result=r, log=nav.log[nlog:]),
                                    ensure_ascii=False, default=str) + '\n')
-            box['r'] = r; done.set()
+            box['r'] = r; done.set(); idle_from = time.monotonic()
     except KeyboardInterrupt:
         pass
     finally:

@@ -59,6 +59,7 @@ def main():
     def stop(*_):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
+    os.nice(10)                                       # 기록은 주행보다 뒤로(12-19)
     base, token = S.read_conf(); link = S.Link(base, 'trashbin', token); state = S.RobotState()
     try:
         places = [(p['name'], p['x'], p['y']) for p in json.load(open(os.path.expanduser('~/maps/active_places.json')))['places']]

@@ -3,6 +3,8 @@ Description=Smart Trash Bin - Periodic map autosave (guards against power-loss d
 After=network.target
 
 [Service]
+# 화면·기록은 주행보다 뒤로(12-19). CPU가 꽉 차도 라이다와 구동이 밀리지 않게
+Nice=10
 Type=simple
 User=carrotian
 WorkingDirectory=/home/carrotian/smart-trash-bin

@@ -193,6 +193,7 @@ def main():
         miss = [n for n in a.places if n not in byname]
         if miss:
             print('❌ 모르는 장소:', miss, '— 있는 것:', [p[0] for p in allp]); return 2
+    os.nice(10)      # 12-19: 기록은 주행보다 뒤로(녹화·목표 도구도 물려받는다). CPU가 꽉 차도 라이다와 구동이 밀리지 않게
     state = S.RobotState()
     try:
         for _ in range(40):

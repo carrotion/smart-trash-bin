@@ -261,6 +261,18 @@ class StepNavigator:
         while time.time() < e:
             rclpy.spin_once(self.n, timeout_sec=0.005)
 
+    def catch_up(self, drain_s=0.5, fresh_s=0.3):
+        """쉬는 동안 쌓인 값을 털고 새 값만 남긴다. 목표를 받은 직후, 움직이기 전에 부른다.
+        라이다가 1.3초 안에 안 오면 False. 털어 낸 값도 받은 시각은 '지금'으로 찍히므로, 그 뒤에 새로 온 것이 없는 센서는 끊긴 것으로 친다."""
+        self.spin(drain_s); t = time.monotonic(); self.S['scan'] = None      # _raw(최근 5장)는 비우지 않는다 — 3장이 안 되면 바로 옆 물체 검사를 건너뛴다
+        self.spin(fresh_s)
+        if self._enc_ts is not None and self._enc_ts < t:
+            self._enc_ts = t - self.enc_stale_s - 1.0      # go()가 '모터 보드 응답 없음'으로 거절한다
+        e = time.monotonic() + 1.0
+        while self.S['scan'] is None and time.monotonic() < e:
+            self.spin(0.05)
+        return self.S['scan'] is not None
+
     def _clear_now(self, sgn):
         """직진 중 매 주기: 가는 쪽 통로 0.2 m 안 장애물 여부(collision_monitor와 별개의 한 겹).
         한 장 잡음 걸러내기(0.15초 지속)는 1층 drive_distance 안에서 한다(09-27 층 정리)."""

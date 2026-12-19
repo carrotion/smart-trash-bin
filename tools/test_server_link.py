@@ -258,6 +258,12 @@ def main():
     check('⑳ seen: 사람이 보일 때만 얼굴 부분(잘린 JPEG)과 상자를 올린다', r1 == 200 and r2 == 'none' and len(seen) == 1
           and seen[0]['jpeg'] == base64.b64encode(b'JPEGCROP').decode() and seen[0]['box']['score'] == 0.8
           and seen[0]['camera'] == 'logitech_c270', (r1, r2, seen[:1]))
+    import contextlib, io
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        L12.on_faces([{'name': '가족', 'score': 0.47}]); L12.on_faces([{'name': '가족', 'score': 0.5}, {'name': None, 'score': 0.2}])
+    check('⑳-2 seen 답의 얼굴: 아는 이름과 모르는 사람을 나누고, 같은 사람은 로그에 한 번만', buf.getvalue().count('가족') == 1
+          and sorted(f['name'] for f in L12.recent_faces()) == ['가족', '모르는 사람'], buf.getvalue())
     f8.close()
 
     # ㉒ estop: 서버 화면의 비상정지 — 스택이 없어도 받고, 파이 안 비상정지 결과를 그대로 알린다(12-13)

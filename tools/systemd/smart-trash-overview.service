@@ -10,7 +10,7 @@ ExecStart=/bin/bash -c 'source /opt/ros/jazzy/setup.bash && source /home/carroti
 Restart=on-failure
 RestartSec=3
 # 관제 화면은 보조 — 주행·SLAM보다 뒤로
-Nice=5
+Nice=10
 
 [Install]
 WantedBy=multi-user.target

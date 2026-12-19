@@ -95,7 +95,7 @@ PY
     fi
     # 카메라로 알아본 물건(건조대 등)을 임시 금지 구역으로(12-19). 새로 놓인 물건은 저장 지도와 견줘야 알므로 MAP으로 켤 때만
     if [ -n "$MAP" ]; then      # "[ ] && … &"로 쓰면 뒤에 남은 셸이 출력 통로를 붙잡아 "start | tail"이 끝나지 않았다(12-19)
-      nohup python3 -u /home/carrotian/smart-trash-bin/tools/object_zones.py > /tmp/object_zones.log 2>&1 < /dev/null &
+      nohup nice -n 10 python3 -u /home/carrotian/smart-trash-bin/tools/object_zones.py > /tmp/object_zones.log 2>&1 < /dev/null &
     fi
     if [ "$2" = explore ] && [ -n "$MAP" ]; then
       echo "저장 지도 주행 스택 기동(탐색기 없음, 목표를 줘야 움직임). 로그: $LOG"; exit 0
