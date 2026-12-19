@@ -29,8 +29,7 @@ from dashboard_icon import FAVICON_TAG
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIDAR_X = 0.054
-SERVICES = ['diff-drive', 'ekf', 'imu', 'imu-tf', 'lidar', 'motor-dashboard', 'sensor-dashboard', 'map-dashboard',
-            'dashboard-hub', 'power-monitor', 'blackbox', 'disk-watchdog', 'map-autosave']
+SERVICES = ['diff-drive', 'ekf', 'imu', 'imu-tf', 'lidar', 'motor-dashboard', 'sensor-dashboard', 'power-monitor', 'blackbox', 'disk-watchdog', 'map-autosave']
 NAV_NODES = {'slam_toolbox': 'SLAM(지도)', 'planner_server': '경로 계획', 'collision_monitor': '충돌 감시',
              'frontier_explorer': '탐색기', 'step_navigator': '주행기', 'controller_server': '연속 주행(Nav2)'}
 
@@ -68,7 +67,7 @@ def ros_thread():
     n = rclpy.create_node('overview_dashboard')
     R = {'scan': None, 'scan_t': 0.0, 'raw': deque(maxlen=5), 'raw_t': 0.0, 'scan_times': deque(maxlen=20),
          'odom': None, 'cmd': (0.0, 0.0, 0.0), 'nav': (0.0, 0.0, 0.0)}
-    hist = deque(maxlen=300)     # 60초(5 Hz): t, v, w, cmd_v, cmd_w
+    hist = deque(maxlen=120)     # 60초(2 Hz): t, v, w, cmd_v, cmd_w
     base = lidar_blockage.load_baseline()
 
     def on_scan(m):
@@ -100,13 +99,13 @@ def ros_thread():
     n.create_subscription(Twist, '/cmd_vel_nav', lambda m: R.update(nav=(time.time(), m.linear.x, m.angular.z)), 10)
     tfb = Buffer(); TransformListener(tfb, n)
 
-    def tick_fast():      # 5 Hz: 속도 이력
+    def tick_fast():      # 2 Hz: 속도 이력
         o = R['odom']; now = time.time()
         if o and now - o[0] < 1.0:
             c = R['cmd']; hist.append((round(now, 2), round(o[1], 3), round(o[2], 3),
                                        round(c[1], 3) if now - c[0] < 0.6 else 0.0, round(c[2], 3) if now - c[0] < 0.6 else 0.0))
 
-    def tick():           # 2 Hz: 라이다 요약·자세·주행
+    def tick():           # 1 Hz: 라이다 요약·자세·주행 — 쓰는 곳(telemetry)이 1초마다 읽는다
         now = time.time(); m = R['scan']; lid = dict(ok=False)
         if m is not None and now - R['scan_t'] < 2.0:
             pts = []; near = []; valid = 0
@@ -153,7 +152,7 @@ def ros_thread():
         put('nav_nodes', {k: (k in names) for k in NAV_NODES})
         server = 'keepout_server' in names
         put('keepout', dict(server=server, zones=KZ['zones'] if server else [], version=KZ['version']))
-    n.create_timer(0.2, tick_fast); n.create_timer(0.5, tick); n.create_timer(3.0, tick_slow)
+    n.create_timer(0.5, tick_fast); n.create_timer(1.0, tick); n.create_timer(3.0, tick_slow)
     put('baseline', sorted(base))
     rclpy.spin(n)
 
@@ -210,7 +209,7 @@ def sys_thread():
             if h and h.get('rows'):
                 put('batt_hist', [(round(r['ts']), round(r['v'], 3)) for r in h['rows']])
             put('goals', recent_goals())
-        if k % 5 == 0:
+        if k % 30 == 0:      # 12-19: 5 → 30초. systemctl·journalctl을 부르는 일이 무겁다
             try:
                 units = [f'smart-trash-{s}.service' for s in SERVICES]
                 r = subprocess.run(['systemctl', 'is-active'] + units, capture_output=True, text=True, timeout=4).stdout.split()
@@ -645,13 +644,16 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--port', type=int, default=8769)
+    # 12-19 사용자 결정: 화면은 서버가 맡으므로 밖에서 못 열게 닫고, 로봇 안(telemetry·자리 찾기·배터리 확인)에만 값을 준다.
+    #   개발 중에 화면이 필요하면 ssh -L 8769:127.0.0.1:8769 <파이>
+    ap.add_argument('--host', default='127.0.0.1')
     a = ap.parse_args()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: os._exit(0))
     threading.Thread(target=ros_thread, daemon=True).start()
     threading.Thread(target=sys_thread, daemon=True).start()
-    print(f'관제 화면: http://<Pi IP>:{a.port}', flush=True)
-    ThreadingHTTPServer(('0.0.0.0', a.port), Handler).serve_forever()
+    print(f'관제 값: http://{a.host}:{a.port}/api/overview', flush=True)
+    ThreadingHTTPServer((a.host, a.port), Handler).serve_forever()
 
 
 if __name__ == '__main__':
