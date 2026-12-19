@@ -185,6 +185,14 @@ def main():
         procs = subprocess.run(['ps', '-eo', 'args'], capture_output=True, text=True, timeout=5).stdout
         if 'step_nav_action_server.py' not in procs:
             print('❌ 주행기 서버(step_nav_action_server)가 없다 — `MAP=… tools/nav_test_stack.sh start explore`로 켤 것'); return 2
+        # 12-19: 케이블을 정리하다 웹캠이 빠졌는데 스택은 그대로 떴다. 카메라가 없으면 기록도 안 되고 건조대 같은 물건도 못 피한다
+        try:
+            with urllib.request.urlopen(CAM + '/camera.jpg?raw=1', timeout=12) as r:
+                cam_ok = r.headers.get('Content-Type') == 'image/jpeg' and len(r.read()) > 1000
+        except Exception:
+            cam_ok = False
+        if not cam_ok:
+            print('❌ 카메라 화면이 안 나온다 — 선을 확인할 것. 출발하지 않음'); return 2
         route = [byname[n] for n in a.places] if a.places else order_nearest((p0['x'], p0['y']), allp)
         session = 'tour_' + time.strftime('%Y%m%d_%H%M%S')
         out = os.path.expanduser('~/ar_scan/' + session); os.makedirs(out, exist_ok=True)
