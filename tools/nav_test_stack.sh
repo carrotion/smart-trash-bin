@@ -17,7 +17,7 @@ set -o pipefail
 source /opt/ros/jazzy/setup.bash
 source /home/carrotian/catkin_ws/install/setup.bash
 LOG=${NAV_TEST_LOG:-/tmp/nav_test_stack.log}
-NODES="ldlidar_stl_ros2_node scan_to_scan_filter_chain scan_resample_node async_slam_toolbox_node localization_slam_toolbox_node controller_server planner_server behavior_server bt_navigator lifecycle_manager collision_monitor explore keepout_server.py explore_map_filter.py frontier_explorer step_nav_action_server.py static_transform_publisher"   # localization_slam_toolbox_node: 10-11 빠져 있어 저장 지도 방식의 SLAM이 남았는데 "남은 프로세스 0"으로 보고함   # static_transform_publisher: 런치의 라이다 자리 변환이 매번 남았다(10-11 발견, 서비스 소속 IMU 변환은 killproc이 건너뜀)   # collision_monitor: 09-27 빠져 있어 남음
+NODES="ldlidar_stl_ros2_node scan_to_scan_filter_chain scan_resample_node async_slam_toolbox_node localization_slam_toolbox_node controller_server planner_server behavior_server bt_navigator lifecycle_manager collision_monitor explore keepout_server.py explore_map_filter.py object_zones.py frontier_explorer step_nav_action_server.py static_transform_publisher"   # localization_slam_toolbox_node: 10-11 빠져 있어 저장 지도 방식의 SLAM이 남았는데 "남은 프로세스 0"으로 보고함   # static_transform_publisher: 런치의 라이다 자리 변환이 매번 남았다(10-11 발견, 서비스 소속 IMU 변환은 killproc이 건너뜀)   # collision_monitor: 09-27 빠져 있어 남음
 KP=/home/carrotian/smart-trash-bin/tools/killproc.py
 
 case "$1" in
@@ -89,6 +89,10 @@ PY
     done
     if ps aux | grep -v grep | grep -q '[e]xplore_lite/lib/explore_lite/explore'; then
       echo "❌ 탐색기가 떠 있다 — 즉시 stop"; exec "$0" stop
+    fi
+    # 카메라로 알아본 물건(건조대 등)을 임시 금지 구역으로(12-19). 새로 놓인 물건은 저장 지도와 견줘야 알므로 MAP으로 켤 때만
+    if [ -n "$MAP" ]; then      # "[ ] && … &"로 쓰면 뒤에 남은 셸이 출력 통로를 붙잡아 "start | tail"이 끝나지 않았다(12-19)
+      nohup python3 -u /home/carrotian/smart-trash-bin/tools/object_zones.py > /tmp/object_zones.log 2>&1 < /dev/null &
     fi
     if [ "$2" = explore ]; then
       echo "탐색 스택 기동(탐색기는 멈춤 — 지도 대시보드의 [탐색 시작]으로 출발). 로그: $LOG"; exit 0

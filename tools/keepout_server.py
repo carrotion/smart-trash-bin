@@ -5,6 +5,7 @@
   /keepout_filter_info  nav2_msgs/CostmapFilterInfo  — 전역 코스트맵 KeepoutFilter가 이걸 보고 격자 토픽을 구독
   /keepout_filter_mask  nav_msgs/OccupancyGrid       — 구역 격자(경로 계획이 피함)
   /keepout_zones        std_msgs/String(JSON)        — 구역 꼭짓점(주행기가 가상의 벽으로 씀, 대시보드가 "적용됨" 확인)
+카메라로 알아본 물건의 임시 구역(~/maps/keepout_temp.json, tools/object_zones.py)이 있으면 합쳐서 낸다(12-19). 켜질 때는 비운다.
 파일이 바뀌면 1초 안에 다시 낸다(대시보드가 파일을 고친다 — 서로 직접 부르지 않는다).
 
 ⚠️ 켜질 때 파일의 구역을 prev로 치우고 비운다: SLAM이 새 지도를 새 원점으로 그리므로 지난 구역은 좌표가 맞지 않는다.
@@ -24,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import keepout
 
 RES, HALF = 0.05, 20.0
+TEMP = os.environ.get('KEEPOUT_TEMP_FILE') or os.path.expanduser('~/maps/keepout_temp.json')
 
 
 def main():
@@ -36,6 +38,8 @@ def main():
         if d['zones']:
             keepout.save(dict(d, prev=d['zones'], zones=[]), a.file)
             print(f'새 지도 시작: 지난 구역 {len(d["zones"])}개를 치워 둠(화면에서 다시 불러 쓸 수 있음)', flush=True)
+    if keepout.load(TEMP)['zones']:
+        keepout.save(dict(zones=[]), TEMP)
     rclpy.init(); n = rclpy.create_node('keepout_server')
     latched = QoSProfile(depth=1, history=QoSHistoryPolicy.KEEP_LAST, reliability=QoSReliabilityPolicy.RELIABLE,
                          durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
@@ -48,10 +52,12 @@ def main():
     seen = {'key': None}
 
     def tick():
-        try:
-            key = os.stat(a.file).st_mtime_ns
-        except OSError:
-            key = 0
+        key = []
+        for f in (a.file, TEMP):
+            try:
+                key.append(os.stat(f).st_mtime_ns)
+            except OSError:
+                key.append(0)
         if key == seen['key']:
             return
         seen['key'] = key
@@ -60,6 +66,10 @@ def main():
             zones = keepout.clean_zones(d['zones'])
         except ValueError as e:
             print(f'⚠️ 구역 파일 오류 — 적용하지 않음: {e}', flush=True); return
+        try:                                        # 임시 구역이 잘못돼도 사람이 그린 구역은 그대로 낸다
+            zones = zones + keepout.clean_zones(keepout.load(TEMP)['zones'])
+        except ValueError as e:
+            print(f'⚠️ 임시 구역 파일 오류 — 임시 구역만 뺀다: {e}', flush=True)
         m, ox, oy = keepout.build_mask(zones, RES, HALF)
         g = OccupancyGrid(); g.header.frame_id = 'map'; g.header.stamp = n.get_clock().now().to_msg()
         g.info.resolution = RES; g.info.height, g.info.width = m.shape
