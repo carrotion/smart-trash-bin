@@ -106,7 +106,7 @@ FLOOR = {'a': 347.0, 'b': 96.0}      # (옛) 줄 = a + b/거리(m) — 2026-11-2
 #     이 각도에서 화면 맨 아래 줄 = 바닥 약 3.1 m, 지평선 = 437줄
 #   12-19 18:14 선을 다시 꽂으며 카메라가 내려갔다: 기록 주행 사진 87장(서버 상자 아래 끝 + 라이다 거리) 중앙 7.5°(사분위 7.2~7.8).
 #     같은 자리 14:42 사진과 견주면 약 10° 내려갔다 → 그날 오후는 14.4°가 아니라 약 18°였다(사진 한 짝 어림). 롤(3.8°)은 다시 재지 않았다
-GEOM = {'h': 0.14, 'f': 857.0, 'fx': 849.5, 'pitch_up_deg': 7.5, 'cy': 212.3, 'cx': 316.1,
+GEOM = {'h': 0.14, 'f': 857.0, 'fx': 849.5, 'pitch_up_deg': 13.0, 'cy': 212.3, 'cx': 316.1,
         'dist': [0.0308, 0.3716, -0.0123, 0.0108, 0.0], 'intrinsics_file': 'docs/calibration/camera_intrinsics_20261128.json'}
 # 기울기 이력 — 새 렌즈 값 기준. 11-25(오전 기록 주행까지)는 같은 자세 사진 10쌍의 회전 차이 7.6°와 11-25 바닥 세 점(7.2~8.1°)으로 다시 풀었다
 GEOM_HISTORY = [dict(date='2026-11-25', pitch_up_deg=7.3, valid_until='2026-11-28 10:29', file='docs/calibration/camera_geometry_20261125.json',
@@ -114,7 +114,9 @@ GEOM_HISTORY = [dict(date='2026-11-25', pitch_up_deg=7.3, valid_until='2026-11-2
                 dict(date='2026-11-28', pitch_up_deg=14.4, file='docs/calibration/camera_intrinsics_20261128.json',
                      note='체스판 렌즈 값 + 사람 발끝·머리 끝. 17.62°(f=644 짝)는 무효. 12-19 오후에는 이미 약 18°로 달라져 있었다(언제인지 모름)'),
                 dict(date='2026-12-19 18:14', pitch_up_deg=7.5, file='docs/calibration/camera_intrinsics_20261128.json',
-                     note='기록 주행 tour_20261219_182211 사진 87장. 롤은 다시 재지 않음')]
+                     valid_until='2026-12-19 18:47', note='기록 주행 tour_20261219_182211 사진 87장. 롤은 다시 재지 않음'),
+                dict(date='2026-12-19 18:47', pitch_up_deg=13.0, valid_until='2026-12-19 19:24(웹캠 뗌)', file='docs/calibration/camera_intrinsics_20261128.json',
+                     note='사용자가 다시 올림. tour_20261219_190956 안방 사진 28장 중앙 12.9°. 새 카메라를 달면 렌즈 값부터 모두 다시 잰다')]
 
 
 # ---- 깔끔한 화면(주행 AR 카메라 창·3D 재료, 11-28): 왜곡을 펴고 카메라가 옆으로 돈 것(롤)을 바로 세운 화면

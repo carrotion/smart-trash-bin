@@ -47,6 +47,7 @@ class Uploader(threading.Thread):
         base, token = S.read_conf()
         self.link = S.Link(base, 'trashbin', token); self.session = session
         self.q = queue.Queue(maxsize=200); self.ok = 0; self.fail = 0; self.dropped = 0; self.last_err = None
+        self.failed = []                             # 못 올린 장 번호 — 나중에 그 장만 다시 올린다(12-19: 3장이 실패했는데 어느 장인지 몰랐다)
 
     def put(self, seq, t, pose, moving, place, jpg, scan=None):
         import base64, queue
@@ -57,7 +58,7 @@ class Uploader(threading.Thread):
         try:
             self.q.put_nowait(body)
         except queue.Full:
-            self.dropped += 1
+            self.dropped += 1; self.failed.append(seq)
 
     def run(self):
         while True:
@@ -68,7 +69,7 @@ class Uploader(threading.Thread):
             if code == 200:
                 self.ok += 1
             else:
-                self.fail += 1; self.last_err = code
+                self.fail += 1; self.last_err = code; self.failed.append(body['seq'])
 
     def finish(self, wait_s=60.0):
         """남은 장을 다 보낼 때까지(최대 wait_s) 기다린다."""
@@ -242,7 +243,7 @@ def main():
                     bag.wait(20)
                 except subprocess.TimeoutExpired:
                     bag.kill()
-            json.dump(dict(session=session, upload=None if not up else dict(ok=up.ok, fail=up.fail, dropped=up.dropped, last_err=up.last_err), start=p0, route=[p[0] for p in route], results=res, frames=rec.n, frame_fail=rec.fail,
+            json.dump(dict(session=session, upload=None if not up else dict(ok=up.ok, fail=up.fail, dropped=up.dropped, last_err=up.last_err, failed=up.failed), start=p0, route=[p[0] for p in route], results=res, frames=rec.n, frame_fail=rec.fail,
                            secs=round(time.time() - t_all, 1), map=os.path.basename(os.readlink(os.path.expanduser('~/maps/active_places.json')))
                            if os.path.islink(os.path.expanduser('~/maps/active_places.json')) else None,
                            camera=camera_info()),
