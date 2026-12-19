@@ -198,8 +198,8 @@
 - **답(people, 12-13 확정 요청)**: `{people, boxes:[{x1,y1,x2,y2,score}], ms, width, height, late}` — 상자는 보낸 사진의 픽셀 좌표, 사람이 없으면 `boxes: []`. 로봇은 `boxes` 칸이 있어야 서버 판정을 쓴다(없으면 엣지로 대신).
 - **사람 찾기는 서버에 맡긴다(12-13 사용자 결정)**: 로봇은 새 사진마다 한 장씩, 답을 받은 뒤 다음 장을 보낸다(많으면 초당 20~25장, `budget_ms` 300). 실패·늦음이면 5초, 상자 없음이면 1분 동안 엣지(0.5초마다)로 대신하고 다시 서버.
 
-- **`kind: "objects"` + `labels`(12-19, 요청함·답 기다림)**: 로봇이 찾을 이름을 주고 물건을 찾는다 — `{kind, jpeg, labels:["clothes drying rack", …], budget_ms: 1000}` → `{objects:[{label, score, box:[x1,y1,x2,y2]}], labels_used: true, ms, late}`. `label`은 로봇이 보낸 글자 그대로.
-  서버는 `objects`를 이미 받지만 정해진 목록에서 이름을 골라 건조대를 "감옥"·"사각 침대"·"베틀"이라고 한다(상자 위치는 맞음). 그래서 **로봇은 `labels_used`가 있을 때만 구역을 만든다**(`tools/object_zones.py`, 초당 1장).
+- **`kind: "objects"` + `labels`(12-19, 서버 구현됨)**: 로봇이 찾을 이름을 주고 물건을 찾는다 — `{kind, jpeg, labels:["감옥", …], budget_ms: 1000}` → `{objects:[{label, score, box:[x1,y1,x2,y2]}], labels_used: true, labels_matched, labels_unknown, ms, late}`. `label`은 로봇이 보낸 글자 그대로.
+  서버 모델은 정해진 4,585개 이름만 안다. "빨래 건조대"는 없고 건조대를 "감옥"·"사각 침대"·"베틀"·"사다리"라고 부른다(상자 위치는 맞음). 로봇은 그 이름들로 묻고 라이다로 거른다. **`labels_used`가 있을 때만 구역을 만든다**(`tools/object_zones.py`, 초당 1장).
 
 ### 3.8 `seen` — 본 사람 (로봇 → 서버, 깊이 카메라를 단 뒤) [C12]
 

@@ -44,7 +44,7 @@ def check(name, ok, info=''):
     bad += not ok; print(('✅ ' if ok else '❌ ') + name + (': ' + str(info) if info != '' else ''))
 
 
-def seen(n=4, label='clothes drying rack', score=0.6, pose=(0.0, 0.28, 0.0), legs=LEGS):
+def seen(n=4, label='감옥', score=0.6, pose=(0.0, 0.28, 0.0), legs=LEGS):
     k = Z.Tracker(F, GEOM)
     for i in range(n):
         p = (pose[0] + 0.03 * i, pose[1], pose[2]); k.observe(p, scan(p, legs), [(label, score, box(p, LEGS))], i)
@@ -57,11 +57,15 @@ check('구역 서버의 검사를 통과하는 모양', len(keepout.clean_zones(
 check('뒤쪽 벽까지 번지지 않음', max(p[0] for p in z[0]['poly']) < 3.1)
 check('사진 2장으로는 만들지 않음', not seen(2).zones())
 check('모르는 이름·낮은 점수는 무시', not seen(label='person').zones() and not seen(score=0.1).zones())
+k3 = Z.Tracker(F, GEOM)
+for i in range(4):
+    k3.observe((0, 0.28, 0), scan((0, 0.28, 0), LEGS), [('감옥', 0.9, (2, 0, 638, 479))], i)
+check('사진 폭을 다 덮는 상자는 무시(문·화장실)', not k3.zones())
 check('라이다에 새 점이 없으면 만들지 않음(벽·그림·TV 화면)', not seen(legs=[]).zones())
 k2 = Z.Tracker(F, GEOM)
 for i in range(4):                                     # 앞다리를 막 지나 바로 앞뒤로 다리가 있는 자리(x 1.9): 구역이 로봇에서 20 cm 안
-    k2.observe((1.9, 0.28, 0.0), scan((1.9, 0.28, 0.0), LEGS), [('clothes drying rack', 0.6, (0, 0, 639, 479))] , i)
-    q = np.array(LEGS); k2.observe((1.9, 0.28, 0.0), np.vstack([q, q + 0.01]), [('clothes drying rack', 0.6, (-9000, 0, 9000, 479))], i)
+    k2.observe((1.9, 0.28, 0.0), scan((1.9, 0.28, 0.0), LEGS), [('감옥', 0.6, (0, 0, 639, 479))], i, width=10 ** 6)
+    q = np.array(LEGS); k2.observe((1.9, 0.28, 0.0), np.vstack([q, q + 0.01]), [('감옥', 0.6, (-9000, 0, 9000, 479))], i, width=10 ** 6)
 check('로봇이 이미 안이거나 바로 앞이면 만들지 않음', not k2.zones() and any('너무 가까워' in x for x in k2.notes), k2.notes[-1:])
 p = (0.1, 0.28, 0.0)
 for i in range(Z.GONE + 5):

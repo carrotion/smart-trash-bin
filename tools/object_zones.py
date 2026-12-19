@@ -26,13 +26,15 @@ import keepout
 
 TEMP = os.environ.get('KEEPOUT_TEMP_FILE') or os.path.expanduser('~/maps/keepout_temp.json')
 #   찾을 이름 → (구역 이름, 물건 깊이 m). 깊이: 가장 가까운 점에서 이만큼 뒤까지를 그 물건으로 본다
-LABELS = {'clothes drying rack': ('건조대', 1.6), 'clothes rack': ('행거', 1.2), 'chair': ('의자', 0.7), 'table': ('탁자', 1.6),
-          'stool': ('의자', 0.5), 'floor lamp': ('스탠드', 0.5)}
-SCORE = 0.35          # 잠정 — 서버가 이름 지정을 지원하면 녹화 사진으로 정한다
+#   ⚠️ 이름이 이상한 이유: 서버 모델은 정해진 4,585개 이름만 말하고 "빨래 건조대"가 없다. 건조대를 감옥·사각 침대·베틀·사다리라고 부르는데
+#     상자 위치는 맞다. 잘못 부른 것은 "지도에 없던 라이다 점"과 WIDE가 거른다(12-19, 사진 1,366장). 서버 모델이 바뀌면 이 표를 다시 잴 것
+LABELS = {k: ('다리 물건', 1.6) for k in ('감옥', '사각 침대', '베틀', '사다리')}
+SCORE = 0.35          # 0.35와 0.5를 쟀다 — 둘 다 잘못된 구역은 없고 0.35가 주방 식탁까지 잡는다(12-19)
 RANGE = (0.25, 3.5)   # 라이다 점을 쓰는 거리
 EDGE = math.radians(2.5)      # 상자 끝의 여유 — 카메라가 옆으로 3.8° 돌아 있고 위로 14° 들려 있는 몫
 CELL = 0.05
 WALL = 0.12           # 지도 벽에서 이 안이면 벽으로 본다
+WIDE = 0.90           # 사진 폭을 이만큼 덮는 상자는 쓰지 않는다 — 11-28 사진에서 문·화장실·침대를 잘못 잡은 것이 모두 이런 상자였다
 MIN_FRAMES = 3        # 이만큼의 사진에서 나와야 구역
 CELL_HITS = 2         # 칸도 이만큼 거듭 나와야
 JOIN = 0.60           # 같은 물건으로 잇는 거리
@@ -71,7 +73,7 @@ def footprint(cells, grow=GROW, nmax=keepout.MAX_PTS):
     return [[round(float(x), 3), round(float(y), 3)] for x, y in h]
 
 
-def bearings(box, geom, width=640):
+def bearings(box, geom):
     """사진 상자의 좌우 끝 → 로봇 앞 기준 방향(왼쪽 +). 렌즈 왜곡 값이 있으면 편다."""
     u = np.array([[[float(box[0]), geom['cy']]], [[float(box[2]), geom['cy']]]], np.float32)
     d = geom.get('dist')
@@ -93,14 +95,14 @@ class Tracker:
         """저장 지도의 벽이 아닌 점만."""
         i, j, ok = self.F.cells(pts[:, 0], pts[:, 1]); return pts[ok & (self.F.D[j, i] > WALL)]
 
-    def observe(self, pose, pts, objects, t=0.0):
+    def observe(self, pose, pts, objects, t=0.0, width=640):
         """objects: [(label, score, (x1, y1, x2, y2))], pts: 지도 좌표 스캔 점 N×2."""
         if len(pts) == 0:
             return
         q = self.new_points(pts); r = np.hypot(q[:, 0] - pose[0], q[:, 1] - pose[1])
         a = (np.arctan2(q[:, 1] - pose[1], q[:, 0] - pose[0]) - pose[2] + math.pi) % (2 * math.pi) - math.pi
         for label, sc, box in objects:
-            if label not in self.labels or sc < self.score:
+            if label not in self.labels or sc < self.score or (box[2] - box[0]) >= WIDE * width:
                 continue
             name, depth = self.labels[label]; lo, hi = bearings(box, self.geom)
             m = (a >= lo - EDGE) & (a <= hi + EDGE) & (r >= RANGE[0]) & (r <= RANGE[1])
