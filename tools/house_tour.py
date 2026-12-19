@@ -124,13 +124,34 @@ def near_scan(state, max_m=3.0, limit=60):
     return [[round(x, 2), round(y, 2)] for x, y in pts[::step]][:limit]
 
 
-def mission(spec, log):
-    """mission_go 하나를 돌려 끝날 때까지 기다린다. 성공 = 종료 코드 0."""
-    p = subprocess.Popen([sys.executable, '-u', os.path.join(REPO, 'tools', 'mission_go.py'), spec], stdout=log, stderr=subprocess.STDOUT)
-    try:
-        return p.wait() == 0
-    except BaseException:
-        p.send_signal(signal.SIGTERM); p.wait(20); raise
+class Goer:
+    """목표 도구(mission_go --stdin) 하나를 켜 두고 목표를 차례로 준다. 목표마다 새로 켜면 그때마다 CPU가 90%를 넘었다(12-19)."""
+
+    def __init__(self, log):
+        self.log = log; self.gone = False
+        self.p = subprocess.Popen([sys.executable, '-u', os.path.join(REPO, 'tools', 'mission_go.py'), '--stdin'],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
+
+    def go(self, spec):
+        """성공 = True. 도구가 꺼졌으면(멈춤 명령을 받으면 스스로 목표를 취소하고 끝난다) gone을 세우고 False."""
+        try:
+            self.p.stdin.write((spec + '\n').encode()); self.p.stdin.flush()
+            for ln in self.p.stdout:
+                if ln.startswith('#끝 '.encode()):
+                    code = int(ln.split()[1]); self.gone = code == 4        # 4 = 멈춤 신호로 목표를 취소함
+                    return code == 0
+                self.log.write(ln); self.log.flush()
+        except BrokenPipeError:
+            pass
+        self.gone = True; return False
+
+    def close(self):
+        """달리는 중이면 목표를 취소하고 끝낸다."""
+        self.p.send_signal(signal.SIGTERM)
+        try:
+            self.p.wait(20)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
 
 
 def camera_info():
@@ -200,7 +221,7 @@ def main():
         up = None
         if not a.no_upload:
             up = Uploader(session); up.start()
-        mlog = open(os.path.join(out, 'missions.log'), 'ab')
+        mlog = open(os.path.join(out, 'missions.log'), 'ab'); goer = Goer(mlog)
         bag = None
         if not a.no_bag:
             bag = subprocess.Popen(['ros2', 'bag', 'record', '-s', 'mcap', '-o', os.path.join(out, 'bag')] + TOPICS,
@@ -211,7 +232,7 @@ def main():
         try:
             for name, x, y in route:
                 rec.place = name; t0 = time.time()
-                ok = mission(f'{name}:{x:.2f},{y:.2f},{PLACE_AREA_M:.2f}', mlog)
+                ok = goer.go(f'{name}:{x:.2f},{y:.2f},{PLACE_AREA_M:.2f}')
                 p = state.pose() or {}
                 r = dict(place=name, ok=ok, secs=round(time.time() - t0, 1),
                          to_point_cm=round(math.hypot(x - p.get('x', math.nan), y - p.get('y', math.nan)) * 100, 1), looks=[])
@@ -221,19 +242,24 @@ def main():
                         if not q:
                             break
                         yaw = q['yaw_deg'] + 90
-                        r['looks'].append(mission(f'{name}-둘러보기{k}:{q["x"]:.2f},{q["y"]:.2f},,{yaw:.1f}', mlog))
+                        r['looks'].append(goer.go(f'{name}-둘러보기{k}:{q["x"]:.2f},{q["y"]:.2f},,{yaw:.1f}'))
+                        if goer.gone:
+                            break
                         time.sleep(1.0)                          # 선 채로 몇 장 더(흔들림 없는 화면)
                 res.append(r)
                 print(f'{time.strftime("%H:%M:%S")} {name}: {"도착" if ok else "실패"} {r["secs"]:.0f}초, 점까지 {r["to_point_cm"]:.0f} cm, '
                       f'둘러보기 {sum(r["looks"])}/{len(r["looks"])}, 화면 {rec.n}장', flush=True)
+                if goer.gone:                                   # 멈춤 명령(서버의 cancel 등)으로 도구가 끝났다 — 다음 장소로 가지 않는다
+                    fails = 2; print('멈춤 명령을 받음(또는 목표 도구가 꺼짐) — 기록 주행 끝', flush=True); break
                 fails = 0 if ok else fails + 1
                 if fails >= 2:
                     print('두 번 연속 실패 — 멈춤', flush=True); break
             if not a.no_return and fails < 2:
                 rec.place = '출발 자리'
-                back = mission(f'출발자리:{p0["x"]:.2f},{p0["y"]:.2f}', mlog)
+                back = goer.go(f'출발자리:{p0["x"]:.2f},{p0["y"]:.2f}')
                 print(f'출발 자리로: {"도착" if back else "실패"}', flush=True)
         finally:
+            goer.close()
             rec.stop.set(); rec.join(10)
             if up:
                 up.finish()

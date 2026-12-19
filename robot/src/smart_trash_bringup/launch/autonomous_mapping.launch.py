@@ -58,13 +58,18 @@ def generate_launch_description():
         launch_arguments={'publish_placeholder_odom': 'false'}.items()
     )
 
+    # 12-19 사용자 결정(CPU 절감): 멈춤-확인-이동 주행기(step)는 Nav2에서 경로 계획(planner_server)과 충돌 감시(collision_monitor)만 쓴다.
+    #   controller_server·behavior_server·bt_navigator는 연속 주행(navigator:=nav2)에서만 띄운다 — 세 개 합쳐 코어 약 0.17개
+    only_nav2 = IfCondition(PythonExpression(["'", LaunchConfiguration('navigator'), "' != 'step'"]))
+    only_step = IfCondition(PythonExpression(["'", LaunchConfiguration('navigator'), "' == 'step'"]))
+
     # controller_server/planner_server는 각자 내부에 local_costmap/global_costmap을
     # nav2_params.yaml의 중첩 파라미터(local_costmap.local_costmap.*,
     # global_costmap.global_costmap.*)로 자동 생성한다 — 별도 costmap 노드 불필요.
     controller_server = Node(
         package='nav2_controller', executable='controller_server',
         name='controller_server', output='screen',
-        parameters=[nav2_params_file],
+        parameters=[nav2_params_file], condition=only_nav2,
         remappings=[('cmd_vel', 'cmd_vel_nav')])   # → collision_monitor → /cmd_vel (09-27, todo #12)
     planner_server = Node(
         package='nav2_planner', executable='planner_server',
@@ -73,12 +78,12 @@ def generate_launch_description():
     behavior_server = Node(
         package='nav2_behaviors', executable='behavior_server',
         name='behavior_server', output='screen',
-        parameters=[nav2_params_file],
+        parameters=[nav2_params_file], condition=only_nav2,
         remappings=[('cmd_vel', 'cmd_vel_nav')])   # → collision_monitor → /cmd_vel (09-27, todo #12)
     bt_navigator = Node(
         package='nav2_bt_navigator', executable='bt_navigator',
         name='bt_navigator', output='screen',
-        parameters=[nav2_params_file])
+        parameters=[nav2_params_file], condition=only_nav2)
     # velocity_smoother는 첫 버전에선 안 씀 — DWB 컨트롤러 자체 가감속 제한(acc_lim_x
     # 등)으로 충분하고, cmd_vel 리매핑 체인을 하나 줄여서 복잡도/실패 지점을 낮춤.
     # 2026-09-27: controller/behavior → cmd_vel_nav → collision_monitor → cmd_vel → diff_drive_node.
@@ -91,7 +96,11 @@ def generate_launch_description():
     lifecycle_manager = Node(
         package='nav2_lifecycle_manager', executable='lifecycle_manager',
         name='lifecycle_manager_navigation', output='screen',
-        parameters=[nav2_params_file])
+        parameters=[nav2_params_file], condition=only_nav2)
+    lifecycle_manager_step = Node(       # 이름은 같고 깨울 노드만 둘. 안 띄운 노드가 목록에 있으면 기다리다 전부 실패한다
+        package='nav2_lifecycle_manager', executable='lifecycle_manager',
+        name='lifecycle_manager_navigation', output='screen', condition=only_step,
+        parameters=[nav2_params_file, {'node_names': ['planner_server', 'collision_monitor']}])
 
     explore_node = Node(
         package='explore_lite', executable='explore',
@@ -183,6 +192,7 @@ def generate_launch_description():
     ld.add_action(bt_navigator)
     ld.add_action(collision_monitor)
     ld.add_action(lifecycle_manager)
+    ld.add_action(lifecycle_manager_step)
     ld.add_action(explore_node)
     ld.add_action(frontier_node)
     ld.add_action(frontier_step_node)

@@ -2,7 +2,7 @@
 # Nav2 시험 스택(탐색기 없음) 켜기/끄기 — 로봇이 스스로 움직이지 않는 상태로 코스트맵 등을 시험할 때.
 #
 #   tools/nav_test_stack.sh start   # 라이다 서비스 내리고 autonomous_mapping(enable_explore:=false) 기동
-#   tools/nav_test_stack.sh start explore   # 탐색 구성(주행기 서버 + 탐색기)으로 기동. 탐색기는 **멈춘 채로** 뜬다 —
+#   tools/nav_test_stack.sh start explore   # 탐색 구성(주행기 서버 + 탐색기)으로 기동. MAP을 주면 탐색기 없이 주행기만(12-19). 탐색기는 **멈춘 채로** 뜬다 —
 #                                           # 지도 대시보드(8768)에서 금지 구역을 그리고 [탐색 시작]을 눌러야 움직인다(10-11)
 #   MAP=home_20261011 tools/nav_test_stack.sh start [explore]   # **저장된 지도로 시작**(10-11): 지금 스캔으로 지도 위 자리를 찾아
 #                                           # (locate_on_map.py) 거기서 위치 잡기를 켜고, 그 지도의 금지 구역을 불러온다. 새 지도를 그리지 않는다
@@ -63,7 +63,10 @@ PY
       python3 /home/carrotian/smart-trash-bin/tools/carry_places.py --map "$ZONES_FROM" --write || echo "⚠️ 장소를 옮기지 못했다 — 이름으로 가는 명령은 이번에 안 된다"
     fi
     sudo -n systemctl stop smart-trash-lidar || exit 1
-    if [ "$2" = explore ]; then
+    if [ "$2" = explore ] && [ -n "$MAP" ]; then
+      # 저장 지도로 다닐 때는 탐색할 곳이 없다 — 탐색기와 탐색용 지도 거르개를 띄우지 않는다(12-19, CPU 절감). 주행기 서버는 뜬다
+      ARGS="enable_explore:=false navigator:=step"
+    elif [ "$2" = explore ]; then
       ARGS="enable_explore:=true navigator:=step explorer:=frontier explore_autostart:=false"
     else
       ARGS="enable_explore:=false navigator:=nav2"
@@ -85,7 +88,7 @@ PY
     fi
     for i in $(seq 1 30); do
       sleep 1
-      ros2 topic list 2>/dev/null | grep -q '^/local_costmap/costmap_raw$' && break
+      ros2 topic list 2>/dev/null | grep -q '^/global_costmap/costmap_raw$' && break      # 주행기 구성에는 local_costmap이 없다(12-19)
     done
     if ps aux | grep -v grep | grep -q '[e]xplore_lite/lib/explore_lite/explore'; then
       echo "❌ 탐색기가 떠 있다 — 즉시 stop"; exec "$0" stop
@@ -93,6 +96,9 @@ PY
     # 카메라로 알아본 물건(건조대 등)을 임시 금지 구역으로(12-19). 새로 놓인 물건은 저장 지도와 견줘야 알므로 MAP으로 켤 때만
     if [ -n "$MAP" ]; then      # "[ ] && … &"로 쓰면 뒤에 남은 셸이 출력 통로를 붙잡아 "start | tail"이 끝나지 않았다(12-19)
       nohup python3 -u /home/carrotian/smart-trash-bin/tools/object_zones.py > /tmp/object_zones.log 2>&1 < /dev/null &
+    fi
+    if [ "$2" = explore ] && [ -n "$MAP" ]; then
+      echo "저장 지도 주행 스택 기동(탐색기 없음, 목표를 줘야 움직임). 로그: $LOG"; exit 0
     fi
     if [ "$2" = explore ]; then
       echo "탐색 스택 기동(탐색기는 멈춤 — 지도 대시보드의 [탐색 시작]으로 출발). 로그: $LOG"; exit 0

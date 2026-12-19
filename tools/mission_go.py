@@ -6,8 +6,11 @@
 
     python3 tools/mission_go.py 북쪽방:-1.0,5.1 복도:-0.1,-5.0 제자리:0.66,0.49
     python3 tools/mission_go.py 거실:3.58,3.18,0.30 둘러보기:3.58,3.18,,90   # 이름:x,y[,장소 반경 m[,마지막 방향 도]]
+    python3 tools/mission_go.py --stdin      # 켜 둔 채 목표를 한 줄씩 받는다. 목표마다 "#끝 <코드>" 한 줄로 답한다(house_tour가 씀)
+
+--stdin(12-19): 기록 주행이 목표 25개마다 이 도구를 새로 켜서 그때마다 CPU가 90%를 넘었다(켜는 데만 CPU 약 1초). 한 번 켜서 계속 쓴다.
 """
-import json, math, os, signal, sys, time, urllib.request
+import json, math, os, select, signal, sys, time, urllib.request
 
 import rclpy
 from rclpy.action import ActionClient
@@ -34,13 +37,27 @@ def volts(settle_s=0.0):
     return max(vals) if vals else None
 
 
+def parse(g):
+    name, xy = g.rsplit(':', 1); v = xy.split(',')
+    return (name, float(v[0]), float(v[1]), float(v[2]) if len(v) > 2 and v[2] else None,   # 셋째 값 = 장소 반경(m, 11-27)
+            float(v[3]) if len(v) > 3 and v[3] else None)                                # 넷째 값 = 마지막 방향(도, 11-28)
+
+
+def lines(stop):
+    """표준 입력의 목표를 한 줄씩. 멈춤 신호나 입력 끝이면 끝낸다(readline만 쓰면 신호를 받고도 계속 기다린다)."""
+    while not stop:
+        if select.select([sys.stdin], [], [], 0.5)[0]:
+            ln = sys.stdin.readline()
+            if not ln:
+                return
+            if ln.strip():
+                yield ln.strip()
+
+
 def main():
-    goals = []
-    for g in sys.argv[1:]:
-        name, xy = g.rsplit(':', 1); v = xy.split(',')
-        goals.append((name, float(v[0]), float(v[1]), float(v[2]) if len(v) > 2 and v[2] else None,   # 셋째 값 = 장소 반경(m, 11-27)
-                      float(v[3]) if len(v) > 3 and v[3] else None))                                # 넷째 값 = 마지막 방향(도, 11-28)
-    if not goals:
+    keep = sys.argv[1:] == ['--stdin']
+    goals = [] if keep else [parse(g) for g in sys.argv[1:]]
+    if not goals and not keep:
         print(__doc__); return 2
     # ⚠️ 11-14: Ctrl-C(SIGINT)에 rclpy 기본 처리기가 먼저 컨텍스트를 닫아, 취소 요청을 보내지 못한 채 죽었다 → 로봇은 목표로 계속 갔다(비상정지로 세움).
     #   rclpy의 신호 처리를 끄고 SIGINT도 SIGTERM처럼 "멈춤 표시"만 하게 해서, finally에서 살아 있는 컨텍스트로 목표를 취소한다
@@ -49,10 +66,13 @@ def main():
     tfb = Buffer(); TransformListener(tfb, n); stop = []; current = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1)); signal.signal(signal.SIGINT, lambda *_: stop.append(1))
 
-    def pose():
+    def pose(max_age=None):
         try:
-            t = tfb.lookup_transform('map', 'base_link', rclpy.time.Time(), timeout=Duration(seconds=0.0)).transform
+            m = tfb.lookup_transform('map', 'base_link', rclpy.time.Time(), timeout=Duration(seconds=0.0)); t = m.transform
         except Exception:
+            return None
+        # 켜 둔 채 목표를 기다리는 동안은 자세가 갱신되지 않는다 — 출발할 때는 새 자세가 올 때까지 기다린다
+        if max_age is not None and n.get_clock().now().nanoseconds * 1e-9 - (m.header.stamp.sec + m.header.stamp.nanosec * 1e-9) > max_age:
             return None
         q = t.rotation
         return t.translation.x, t.translation.y, math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
@@ -63,14 +83,16 @@ def main():
             rclpy.spin_once(n, timeout_sec=0.1)
         return f()
 
-    out = os.path.join(REPO, 'docs/calibration', f'mission_{time.strftime("%Y%m%d_%H%M%S")}.json'); rec = []
-    try:
+    def go(goals):
+        out = os.path.join(os.environ.get('MISSION_DIR') or os.path.join(REPO, 'docs/calibration'), f'mission_{time.strftime("%Y%m%d_%H%M%S")}.json'); rec = []
         if not ac.wait_for_server(timeout_sec=20):
             print('❌ 주행기 액션 서버 없음'); return 2
-        if not spin_until(lambda: pose() is not None, 10):
+        if not spin_until(lambda: pose(max_age=1.0) is not None, 10):
             print('❌ map→base_link 없음'); return 2
-        for k, (name, x, y, area, yaw_deg) in enumerate(goals):
-            v = volts(settle_s=3.0 if k else 0.0)          # 둘째 목표부터는 앞 주행의 전압 처짐이 풀리기를 잠깐 기다린다
+        for name, x, y, area, yaw_deg in goals:
+            v = volts()
+            if v is not None and v < MIN_V:
+                v = volts(settle_s=3.0)                    # 앞 주행의 전압 처짐일 수 있다 — 풀리기를 잠깐 기다려 다시 본다
             if v is not None and v < MIN_V:
                 print(f'🔋 {v:.2f} V — {MIN_V} V 미만이라 "{name}" 시작 안 함'); return 3
             p0 = pose(); t0 = time.time()
@@ -99,6 +121,17 @@ def main():
             if not ok:
                 print(f'❌ 미션 중단 — 기록 {out}'); return 1
         print(f'✅ 미션 완료 — 기록 {out}'); return 0
+
+    try:
+        if not keep:
+            return go(goals)
+        for ln in lines(stop):
+            try:
+                g = [parse(ln)]
+            except (ValueError, IndexError) as e:
+                print(f'❌ 목표를 읽지 못함: {ln!r} ({e})'); g = None
+            print(f'#끝 {go(g) if g else 2}', flush=True)
+        return 4 if stop else 0
     except KeyboardInterrupt:
         return 4
     finally:
