@@ -31,9 +31,10 @@ case "$1" in
       if [ -n "$START_POSE" ]; then POSE="$START_POSE"; echo "자리를 찾지 않고 주어진 자리 $POSE 로 시작(주행 금지)"; else
       POSE=$(python3 $T/locate_on_map.py --map "$B" --whole --json | python3 -c "
 import sys, json, math
-r = json.load(sys.stdin); b = r[0]
-if b['on_wall'] < 0.85 or (len(r) > 1 and r[1]['score'] > 0.85 * b['score']):
-    sys.stderr.write('자리를 확신하지 못함: 벽 위 %.0f%%, 1등 %.2f / 2등 %.2f\\n' % (b['on_wall'] * 100, b['score'], r[1]['score'] if len(r) > 1 else 0)); sys.exit(1)
+sys.path.insert(0, '$T'); from locate_on_map import sure
+r = json.load(sys.stdin); b = r[0]; ok, why = sure(r)
+if not ok:
+    sys.stderr.write('자리를 확신하지 못함: ' + why + '\\n'); sys.exit(1)
 print('%.3f,%.3f,%.2f' % (b['x'], b['y'], math.degrees(b['yaw'])))") || { echo "❌ 저장된 지도에서 지금 자리를 찾지 못했다 — 로봇을 벽이 잘 보이는 곳으로 옮기거나 MAP 없이(새 지도) 시작"; exit 1; }
       fi
       python3 $T/localize_params.py --map "$B" --pose="$POSE" --out /tmp/slam_localize.yaml || exit 1

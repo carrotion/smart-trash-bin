@@ -82,6 +82,14 @@ def locate(base, pts, around=(0.0, 0.0), radius=1.5):
     return fine
 
 
+def sure(r):
+    """locate() 결과를 시작 자세로 써도 되는가 → (예/아니오, 설명). 기동(nav_test_stack.sh)과 relocate.py가 같이 쓴다.
+    2026-12-19: 벽 위 85% 기준을 60%로 — 새 물건이 놓이면 자리가 맞아도 73%였다. 틀린 자리를 거르는 것은 둘째 후보와의 차이다
+    (11-28 녹화 456장면 × 가짜 물건 0·4·8·12개: 2등/1등 0.85 이하이면서 틀린 자리 0건). 지도 밖에 놓인 경우는 재지 않았다."""
+    b = r[0]; amb = r[1]['score'] / b['score'] if len(r) > 1 and b['score'] > 0 else 0.0
+    return b['on_wall'] >= 0.60 and amb <= 0.85, '벽 위 %.0f%%, 1등 %.2f / 2등 %.2f' % (b['on_wall'] * 100, b['score'], r[1]['score'] if len(r) > 1 else 0)
+
+
 def whole_area(base):
     """지도에서 아는 범위 전체를 덮는 (가운데, 반경) — 어디 놓였는지 전혀 모를 때의 찾는 범위."""
     img, res, ox, oy = load_map(os.path.expanduser(base)); jj, ii = np.nonzero(img != 205)

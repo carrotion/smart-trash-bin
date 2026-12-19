@@ -99,6 +99,78 @@ def verdict(r):
     return True, ''
 
 
+# 2차 확인(2026-12-19): 벽 위 비율이 기준에 못 미칠 때만 본다. 왜: 12-19 거실에 새 물건(장식·건조대)이 놓이자 자리는 맞는데
+#   비율이 76~77%라 출발을 거절했다. 비율만으로는 "물건이 늘었다"와 "자리가 틀렸다"를 못 가른다.
+#   그래서 지도 전체에서 스캔이 가장 잘 맞는 자리를 다시 찾는다 — 그 자리가 지금 믿는 자리이고 둘째 후보와 차이가 크면 자리는 맞다(물건이 바뀐 것).
+#   로봇이 옮겨졌으면 가장 잘 맞는 자리가 다른 데서 나온다. 근거 숫자는 docs/motion_foundation.md
+SEEK_D, SEEK_YAW = 0.17, math.radians(8)     # 찾은 자리와 믿는 자리가 이 안이어야 같은 자리(11-28 정상 주행에서 본 차이: 중앙 5 cm, 최대 15 cm)
+SEEK_AMBIG = 0.85                            # 둘째 후보 점수가 첫째의 이 비율을 넘으면 판단하지 않는다(닮은 곳) — locate_on_map 기동 기준과 같음
+SEEK_RATIO_MIN = 0.50                        # 벽 위 비율이 이보다 낮으면 2차 확인도 하지 않는다
+
+
+def _wrap(a):
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def _refine(F, E, pts, p):
+    best = (-1.0,) + p
+    for rad, st, ar, ast in ((0.12, 0.04, 4, 1.0), (0.04, 0.02, 1, 0.5)):
+        cx, cy, ct = best[1:]
+        for da in np.radians(np.arange(-ar, ar + 1e-6, ast)):
+            c, s = math.cos(ct + da), math.sin(ct + da); qx = c * pts[:, 0] - s * pts[:, 1]; qy = s * pts[:, 0] + c * pts[:, 1]
+            for dx in np.arange(-rad, rad + 1e-6, st):
+                for dy in np.arange(-rad, rad + 1e-6, st):
+                    i, j, ok = F.cells(cx + dx + qx, cy + dy + qy); v = float((E[j, i] * ok).mean())
+                    if v > best[0]:
+                        best = (v, cx + dx, cy + dy, ct + da)
+    return best
+
+
+def seek(F, pts, step=0.10, dyaw=3.0, npts=70, sigma=0.07, keep=2):
+    """지도의 빈 칸 전체 × 한 바퀴에서 스캔이 가장 잘 맞는 자리들 [(점수, x, y, yaw)], 좋은 순. 서로 0.4 m 또는 20° 넘게 떨어진 것만."""
+    E = np.exp(-(F.D / sigma) ** 2).astype(np.float32); E[F.D >= 0.295] = 0
+    k = max(1, int(round(step / F.res))); jj, ii = np.nonzero((~F.occ & ~F.unk)[::k, ::k]); jj = jj * k; ii = ii * k
+    if not len(ii) or not len(pts):
+        return []
+    q = pts[np.linspace(0, len(pts) - 1, min(npts, len(pts))).astype(int)]; yaws = np.radians(np.arange(0, 360, dyaw))
+    pad = int((float(np.hypot(q[:, 0], q[:, 1]).max()) + 0.2) / F.res) + 1
+    Ep = np.pad(E, pad); w = Ep.shape[1]; flat = Ep.ravel(); base = (jj + pad) * w + ii + pad
+    S = np.zeros((len(yaws), len(ii)), np.float32)
+    for a, th in enumerate(yaws):
+        c, s = math.cos(th), math.sin(th)
+        di = np.round((c * q[:, 0] - s * q[:, 1]) / F.res).astype(int); dj = np.round((s * q[:, 0] + c * q[:, 1]) / F.res).astype(int)
+        for o in dj * w + di:
+            S[a] += flat[base + o]
+    S /= len(q); X = F.ox + (ii + 0.5) * F.res; Y = F.oy + (jj + 0.5) * F.res; cand = []
+    for f in np.argsort(S.ravel())[::-1][:6000]:
+        a, m = divmod(int(f), S.shape[1]); p = (float(X[m]), float(Y[m]), float(yaws[a]))
+        if all(math.hypot(p[0] - r[0], p[1] - r[1]) > 0.4 or abs(_wrap(p[2] - r[2])) > math.radians(20) for r in cand):
+            cand.append(p)
+            if len(cand) >= 4:
+                break
+    return sorted((_refine(F, E, pts, p) for p in cand), reverse=True)[:keep]
+
+
+def judge(F, pose, pts):
+    """check + verdict, 기준에 못 미치면 2차 확인까지. 결과 dict에 ok, why, seek(2차를 봤으면)를 붙여 돌려준다."""
+    r = check(F, pose, pts); r['ok'], r['why'] = verdict(r); r['seek'] = None
+    if r['ok'] or r['ratio'] < SEEK_RATIO_MIN:
+        return r
+    c = seek(F, pts)
+    if not c:
+        return r
+    b = c[0]; amb = c[1][0] / b[0] if len(c) > 1 and b[0] > 0 else 0.0
+    d, dy = math.hypot(b[1] - pose[0], b[2] - pose[1]), abs(_wrap(b[3] - pose[2])); same = d <= SEEK_D and dy <= SEEK_YAW
+    r['seek'] = dict(x=round(b[1], 2), y=round(b[2], 2), deg=round(math.degrees(_wrap(b[3])), 1), d=round(d, 2), ddeg=round(math.degrees(dy), 1), amb=round(amb, 2))
+    if same and amb <= SEEK_AMBIG:
+        r['ok'], r['why'] = True, ''
+    elif not same:
+        r['why'] += f', 지도에서 더 잘 맞는 자리는 {d:.2f} m·{math.degrees(dy):.0f}° 떨어진 곳'
+    else:
+        r['why'] += f', 닮은 자리가 또 있어 확신 못 함(둘째 {amb * 100:.0f}%)'
+    return r
+
+
 def _yaw(q):
     return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
 
@@ -205,9 +277,10 @@ def main():
         rclpy.shutdown()
         if len(got) < 2 or pose is None:
             print('❌ 지도·스캔·자세 중 못 받은 것이 있다:', sorted(got), pose); return 2
-        r = check(Field.from_msg(got['map']), pose, scan_points(got['scan'])); ok, why = verdict(r)
+        r = judge(Field.from_msg(got['map']), pose, scan_points(got['scan'])); ok, why = r['ok'], r['why']
         print(f"자세 ({pose[0]:+.2f}, {pose[1]:+.2f}) m, {math.degrees(pose[2]):+.1f}° | 점 {r['n']}개: 벽 위 {r['on']}, 빈 칸 {r['free']}, 모름 {r['unk']}"
-              + (f" → 아는 칸 중 벽 위 {r['ratio'] * 100:.0f}%" if r['ratio'] is not None else '') + f" → {'✅ 믿을 만함' if ok else '❌ ' + why}")
+              + (f" → 아는 칸 중 벽 위 {r['ratio'] * 100:.0f}%" if r['ratio'] is not None else '') + (f" → 지도 전체에서 다시 찾은 자리와 {r['seek']['d']:.2f} m·{r['seek']['ddeg']:.0f}° 차이, 둘째 후보 {r['seek']['amb'] * 100:.0f}%" if r['seek'] else '')
+              + f" → {'✅ 믿을 만함' if ok else '❌ ' + why}")
         return 0 if ok else 1
     ap.print_help(); return 2
 

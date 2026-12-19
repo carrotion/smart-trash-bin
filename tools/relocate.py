@@ -22,7 +22,7 @@ from rclpy.qos import QoSProfile, QoSDurabilityPolicy, QoSReliabilityPolicy, qos
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pose_check
-from locate_on_map import locate, whole_area
+from locate_on_map import locate, sure, whole_area
 
 
 def main():
@@ -63,7 +63,7 @@ def main():
         p = pose()
         if p is None or 'scan' not in got or 'map' not in got:
             print(f'  {tag}: 자세·스캔·지도 중 못 받은 것이 있음'); return None, p
-        r = pose_check.check(pose_check.Field.from_msg(got['map']), p, pose_check.scan_points(got['scan'])); ok, why = pose_check.verdict(r)
+        r = pose_check.judge(pose_check.Field.from_msg(got['map']), p, pose_check.scan_points(got['scan'])); ok = r['ok']
         print(f'  {tag}: 지도 위 ({p[0]:+.2f}, {p[1]:+.2f}) m, {math.degrees(p[2]):+.1f}° — 아는 칸의 점 {r["on"] + r["free"]}개 중 벽 위 '
               + (f'{r["ratio"] * 100:.0f}%' if r['ratio'] is not None else '–') + (' ✅' if ok else ' ❌ 안 맞음'), flush=True)
         return ok, p
@@ -93,7 +93,7 @@ def main():
             r = locate(base, pose_check.scan_points(got['scan']), *whole_area(base)); b = r[0]; x, y, yaw = b['x'], b['y'], b['yaw']
             print(f'  스캔으로 찾은 자리: ({x:+.2f}, {y:+.2f}) m, {math.degrees(yaw):+.1f}° — 벽 위 {b["on_wall"] * 100:.0f}%, 점수 {b["score"]:.2f}'
                   + (f' (2등 {r[1]["score"]:.2f})' if len(r) > 1 else ''), flush=True)
-            if b['on_wall'] < 0.85 or (len(r) > 1 and r[1]['score'] > 0.85 * b['score']):
+            if not sure(r)[0]:
                 print('❌ 자리를 확신하지 못해 그대로 두었습니다. 로봇을 벽이 잘 보이는 곳에 두고 다시 누르세요.'); return 1
         if a.dry:
             return 0

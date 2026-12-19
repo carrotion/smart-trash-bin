@@ -223,9 +223,7 @@ class StepNavigator:
             return None
         if self._field is None:
             self._field = pose_check.Field.from_msg(m)
-        r = pose_check.check(self._field, here, pose_check.scan_points(sc))
-        r['ok'], r['why'] = pose_check.verdict(r)
-        return r
+        return pose_check.judge(self._field, here, pose_check.scan_points(sc))       # 물건이 늘어 비율이 낮으면 지도 전체에서 다시 찾아 본다(12-19)
 
     def set_zones(self, zones):
         self._zones = tuple(zones); self._zone_pts = tuple(keepout.boundary_points(zones))
@@ -408,7 +406,7 @@ class StepNavigator:
                         if pc['ok']:
                             break
                 self.log.append(dict(step=step, kind='pose_check', t=round(time.time(), 2), ok=pc['ok'], n=pc['n'], on=pc['on'], free=pc['free'], unk=pc['unk'],
-                                     ratio=None if pc['ratio'] is None else round(pc['ratio'], 3), waited=round(waited, 1)))
+                                     ratio=None if pc['ratio'] is None else round(pc['ratio'], 3), waited=round(waited, 1), seek=pc.get('seek')))
                 if not pc['ok'] and self.pose_check_enforce:
                     return self._done(False, f'지도 위 자리가 스캔과 안 맞음 — {pc["why"]}. 로봇이 옮겨졌을 수 있다 → 자리를 다시 찾을 것(tools/relocate.py)', step, t0, goal)
             hd, hz = keepout.nearest(here[0], here[1], self._zones)
