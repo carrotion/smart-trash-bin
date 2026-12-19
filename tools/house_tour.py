@@ -92,14 +92,15 @@ class Recorder(threading.Thread):
         while not self.stop.is_set():
             t0 = time.time()
             try:
-                jpg = urllib.request.urlopen(CAM + '/camera.jpg?raw=1', timeout=8).read()
+                with urllib.request.urlopen(CAM + '/camera.jpg?raw=1', timeout=8) as r:
+                    jpg = r.read(); t_fr = float(r.headers.get('X-Frame-T') or 0) or None     # 찍힌 시각 — 녹화(bag)로 자세를 맞출 때 쓴다(12-19)
                 p = self.state.pose()
                 scan = near_scan(self.state)
                 if p and jpg[:2] == b'\xff\xd8':
                     name = f'{self.n:06d}.jpg'
                     with open(os.path.join(self.out, 'frames', name), 'wb') as f:
                         f.write(jpg)
-                    self.log.write(json.dumps(dict(i=self.n, t=round(t0, 3), x=p['x'], y=p['y'], yaw_deg=p['yaw_deg'],
+                    self.log.write(json.dumps(dict(i=self.n, t=round(t0, 3), frame_t=t_fr, x=p['x'], y=p['y'], yaw_deg=p['yaw_deg'],
                                                    moving=self.state.moving(), place=self.place, scan=scan), ensure_ascii=False) + '\n')
                     self.log.flush()
                     if self.up:
