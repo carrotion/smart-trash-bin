@@ -173,6 +173,9 @@ def parse(d):
 CAM = 'http://127.0.0.1:8767/camera.jpg?raw=1'      # raw: 사람 상자를 안 그린 원본 + 찍힌 시각(X-Frame-T)
 PERIOD = 1.0
 RECHECK_S = 60.0      # 이름 지정을 못 하는 서버면 이만큼 뒤 다시 물어본다
+IDLE_S = 30.0         # 로봇이 이만큼 움직이지 않으면 카메라를 찾지 않는다 — 사용자 지시 "카메라는 안쓴때는 꺼둬"(12-22).
+                      #   12-22 20:20~20:56 로봇이 서 있는 36분 내내 이 프로그램이 1초마다 카메라를 깨웠다. 카메라는 마지막 요청 20초 뒤 꺼진다(sensor_dashboard CAM_IDLE_S)
+MOVE_D, MOVE_YAW = 0.03, math.radians(3)     # 이보다 크게 바뀌면 움직인 것
 
 
 def server_conf():
@@ -216,7 +219,7 @@ def main():
     publish([]); conf = server_conf(); rclpy.init(); n = rclpy.create_node('object_zones'); got = {}
     n.create_subscription(OccupancyGrid, '/map', lambda m: got.update(map=m), QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL))
     n.create_subscription(LaserScan, '/scan', lambda m: got.update(scan=m), qos_profile_sensor_data)
-    tfb = Buffer(); TransformListener(tfb, n); K = None; shown = []; off = 0.0; last_t = None; said = None; nxt = time.time()
+    tfb = Buffer(); TransformListener(tfb, n); K = None; shown = []; off = 0.0; last_t = None; said = None; nxt = time.time(); moved = dict(p=None, t=time.time())
 
     def pose(t):
         """시각 t(초)의 지도 위 자세. 없으면 None."""
@@ -248,6 +251,10 @@ def main():
                 continue
             q = pose_check.scan_points(sc); c, s = math.cos(p[2]), math.sin(p[2])
             pts = np.stack([p[0] + c * q[:, 0] - s * q[:, 1], p[1] + s * q[:, 0] + c * q[:, 1]], 1); K.clear_gone(p, pts); rec = None
+            if moved['p'] is None or math.hypot(p[0] - moved['p'][0], p[1] - moved['p'][1]) > MOVE_D or abs(pose_check._wrap(p[2] - moved['p'][2])) > MOVE_YAW:
+                moved.update(p=p, t=time.time())
+            if time.time() - moved['t'] > IDLE_S:
+                say(f'{IDLE_S:.0f}초 넘게 서 있음 — 카메라를 찾지 않는다(움직이면 다시)'); continue
             if time.time() >= off:
                 try:
                     with urllib.request.urlopen(CAM, timeout=1.0) as r:
