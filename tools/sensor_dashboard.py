@@ -749,6 +749,7 @@ DET_MODE = os.environ.get("DET_MODE", "server")              # server | edge
 DET_SLEEP_S = float(os.environ.get("DET_SLEEP_S", "0.4"))    # 파이에서 판정한 뒤 쉼
 CAM_FPS = int(os.environ.get("CAM_FPS", "30"))
 SERVER_BUDGET_MS = int(os.environ.get("SERVER_BUDGET_MS", "300"))
+SERVER_FAILS_TO_EDGE = 3                                      # 서버가 이만큼 이어서 늦거나 끊겨야 파이로 넘어간다(12-22)
 _srv = {"conf": None}
 
 
@@ -840,7 +841,7 @@ def _det_worker():
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     d = None                                             # 파이 판정기 — 서버가 안 될 때 처음 필요해지면 연다
     last_t = None
-    srv_off_until = 0.0; src_was = None
+    srv_off_until = 0.0; src_was = None; srv_fails = 0
     while True:
         if not _cam_wanted():
             time.sleep(0.5); continue
@@ -855,8 +856,15 @@ def _det_worker():
         ds = None; why = "edge 고정"
         if DET_MODE == "server" and t0 >= srv_off_until:
             ds, why, ms = _server_people(fr)
-            if ds is None:                               # 상자를 안 주면 1분, 연결·늦음이면 5초 뒤 다시 서버
-                srv_off_until = time.time() + (60.0 if "상자" in why else 5.0)
+            srv_fails = 0 if ds is not None else srv_fails + 1
+            # 12-22: 예전엔 한 번만 늦어도 5초 동안 파이로 넘어갔다 → 파이는 0.1초 판정 + 0.4초 쉼이라 결과가 0.5초씩 묵었다(1시간에 24번, 모두 한 번 늦음·끊김).
+            #   이제 한두 번은 그 장을 건너뛰고(앞 결과 유지) 다음 사진을 다시 서버에. 3번 이어지면 파이로, 1초 뒤 다시 서버를 본다
+            if ds is None and "상자" in why:
+                srv_off_until = time.time() + 60.0      # 서버가 사람 찾기를 못 한다 — 1분 뒤 다시
+            elif ds is None and srv_fails < SERVER_FAILS_TO_EDGE:
+                continue
+            elif ds is None:
+                srv_off_until = time.time() + 1.0
         src = "server" if ds is not None else "edge"
         if ds is None:
             if d is None:

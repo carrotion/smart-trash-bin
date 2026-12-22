@@ -24,6 +24,7 @@ if os.path.isdir(_LIB):                                 # 시스템 경로 밖�
         if os.path.exists(os.path.join(_LIB, _n)):
             ctypes.CDLL(os.path.join(_LIB, _n), mode=ctypes.RTLD_GLOBAL)
 SENSOR = (2304, 1296)
+AE_WAIT_S = float(os.environ.get('PI_CAM_AE_WAIT_S', '1.5'))   # 노출이 맞기(AeState=Converged)를 이만큼까지 기다린다. 어두운 방은 더 걸릴 수 있다
 
 
 def present():
@@ -57,7 +58,7 @@ class PiCam:
                 fd = b.planes[0].fd; n = max(p.offset + p.length for p in b.planes)
                 self.maps[k] = mmap.mmap(fd, n, mmap.MAP_SHARED, mmap.PROT_READ)
                 r = self.cam.create_request(k); r.add_buffer(self.stream, b); self.reqs.append(r)
-            self.cam.start(self._controls()); self.started = True
+            self.cam.start(self._controls()); self.started = True; self.t_start = time.monotonic(); self.settled = virtual
             for r in self.reqs:
                 self.cam.queue_request(r)
         except Exception:
@@ -87,6 +88,11 @@ class PiCam:
                     self._requeue(last)
                 last = r
         ok = last.status == self.L.Request.Status.Complete; img = t = None
+        if ok and not self.settled:                     # 켠 직후 노출이 맞춰지기 전 사진은 버린다(12-22: 밝은 방 0.6초, 첫 장 밝기 84 → 둘째 120)
+            ae = {k.name: v for k, v in last.metadata.items()}.get('AeState')
+            self.settled = int(getattr(ae, 'value', ae if ae is not None else 2)) == 2 or time.monotonic() - self.t_start > AE_WAIT_S
+            if not self.settled:
+                self._requeue(last); return self.read(max(0.1, e - time.monotonic()))
         if ok:
             raw = np.frombuffer(self.maps[last.cookie], np.uint8)
             if self.fmt == 'RGB888':
