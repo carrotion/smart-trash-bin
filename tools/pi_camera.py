@@ -17,6 +17,12 @@ import argparse, glob, mmap, os, select, sys, time
 
 for _d in glob.glob(os.path.expanduser('~/opt/libcamera-rpi/lib/python3*/site-packages')) + glob.glob(os.path.expanduser('~/opt/libcamera-rpi/lib/python3/dist-packages')):
     sys.path.insert(0, _d)
+_LIB = os.path.expanduser('~/opt/libcamera-rpi/lib')
+if os.path.isdir(_LIB):                                 # 시스템 경로 밖에 깔았으니 이름으로 못 찾는다 — 순서대로 먼저 불러 둔다(12-22)
+    import ctypes
+    for _n in ('libpisp.so.1', 'libcamera-base.so.0.8', 'libcamera.so.0.8'):
+        if os.path.exists(os.path.join(_LIB, _n)):
+            ctypes.CDLL(os.path.join(_LIB, _n), mode=ctypes.RTLD_GLOBAL)
 SENSOR = (2304, 1296)
 
 
