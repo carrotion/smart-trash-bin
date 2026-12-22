@@ -31,8 +31,6 @@ LX, LIDAR_Z = 0.054, 0.085          # base_link → 라이다(앞 5.4 cm, 높이
 BAND_HALF = 0.16                    # 경로 띠 반폭(m) — 몸통 폭 약 0.32 m
 
 G = C.rect_geom()
-if G['pitch_up_deg'] is None:                        # 12-19 웹캠을 뗌 — 이 도구는 11-28 기록을 다시 그리므로 그때 기울기
-    G['pitch_up_deg'] = 14.4
 TH = math.radians(G['pitch_up_deg'])
 K0 = np.array([[C.GEOM.get('fx', C.GEOM['f']), 0, C.GEOM['cx']], [0, C.GEOM['f'], C.GEOM['cy']], [0, 0, 1.0]])
 KN = np.array([[G['fx'], 0, G['cx']], [0, G['f'], G['cy']], [0, 0, 1.0]])

@@ -8,7 +8,7 @@
     python3 tools/camera_detect.py --still ~/camera_shots/x.jpg        # 한 장으로 시험(상자 그려 저장)
     python3 tools/camera_detect.py --test                              # 속도·빈 화면 오검출 확인
 """
-import argparse, os, sys, time
+import argparse, math, os, sys, time
 
 import numpy as np
 
@@ -108,8 +108,14 @@ FLOOR = {'a': 347.0, 'b': 96.0}      # (옛) 줄 = a + b/거리(m) — 2026-11-2
 #     같은 자리 14:42 사진과 견주면 약 10° 내려갔다 → 그날 오후는 14.4°가 아니라 약 18°였다(사진 한 짝 어림). 롤(3.8°)은 다시 재지 않았다
 #   12-19 19:24 웹캠을 뗐다 → 기울기 None. 아래 f·cx·dist는 **웹캠** 값이라 옛 사진에만 맞는다. 파이 카메라를 달면 렌즈(체스판)와 기울기를
 #     재서 통째로 바꾸고, 그때까지 거리·바닥 투영·자동 구역은 쉰다(geom_ready)
-GEOM = {'h': 0.14, 'f': 857.0, 'fx': 849.5, 'pitch_up_deg': None, 'cy': 212.3, 'cx': 316.1,
-        'dist': [0.0308, 0.3716, -0.0123, 0.0108, 0.0], 'intrinsics_file': 'docs/calibration/camera_intrinsics_20261128.json'}
+WEBCAM_GEOM = {'h': 0.14, 'f': 857.0, 'fx': 849.5, 'pitch_up_deg': 13.0, 'cy': 212.3, 'cx': 316.1, 'w': 640, 'h_px': 480,
+               'dist': [0.0308, 0.3716, -0.0123, 0.0108, 0.0], 'intrinsics_file': 'docs/calibration/camera_intrinsics_20261128.json',
+               'rect': {'R_deg': 3.8, 'zoom': 1.08, 'cx': 319.5, 'cy': 195.0}}      # 옛 웹캠(11-22~12-19) — 옛 기록 사진을 다시 볼 때만
+# 12-22 Camera Module 3 Wide(1280×720, 센서 2304×1296 전체를 줄임). 렌즈: 체스판 27장 유리식 왜곡 모형 RMS 0.76 px(camera_intrinsics_20261222.json).
+#   기울기: 1.005 m 앞에 세운 체스판 25장 → 위로 7.67°(±0.17), 롤 +1.79°(카메라 기준 '위' 벡터가 화면 오른쪽으로 기움). 라이다 거리(1.03 m)와 3 cm 안.
+#   높이: 사용자가 줄자로 잰 렌즈 가운데 18 cm. ⚠️ 판이 수납장에 기대 1° 누우면 기울기도 1° 틀린다 — 바닥 주행에서 사람 발끝·라이다로 다시 맞춰 볼 것
+GEOM = {'h': 0.18, 'f': 541.6, 'fx': 541.9, 'cx': 635.6, 'cy': 360.1, 'pitch_up_deg': 7.67, 'roll_deg': 1.79, 'w': 1280, 'h_px': 720,
+        'dist': [-1.44, 1.0701, -0.002, -0.0004, -0.1189, -1.4024, 0.976, -0.0593], 'intrinsics_file': 'docs/calibration/camera_intrinsics_20261222.json'}
 # 기울기 이력 — 새 렌즈 값 기준. 11-25(오전 기록 주행까지)는 같은 자세 사진 10쌍의 회전 차이 7.6°와 11-25 바닥 세 점(7.2~8.1°)으로 다시 풀었다
 GEOM_HISTORY = [dict(date='2026-11-25', pitch_up_deg=7.3, valid_until='2026-11-28 10:29', file='docs/calibration/camera_geometry_20261125.json',
                      note='옛 표기 9.5°는 f=644 짝 — 새 렌즈 값으로 7.3°(±0.5)'),
@@ -118,7 +124,9 @@ GEOM_HISTORY = [dict(date='2026-11-25', pitch_up_deg=7.3, valid_until='2026-11-2
                 dict(date='2026-12-19 18:14', pitch_up_deg=7.5, file='docs/calibration/camera_intrinsics_20261128.json',
                      valid_until='2026-12-19 18:47', note='기록 주행 tour_20261219_182211 사진 87장. 롤은 다시 재지 않음'),
                 dict(date='2026-12-19 18:47', pitch_up_deg=13.0, valid_until='2026-12-19 19:24(웹캠 뗌)', file='docs/calibration/camera_intrinsics_20261128.json',
-                     note='사용자가 다시 올림. tour_20261219_190956 안방 사진 28장 중앙 12.9°. 새 카메라를 달면 렌즈 값부터 모두 다시 잰다')]
+                     note='사용자가 다시 올림. tour_20261219_190956 안방 사진 28장 중앙 12.9°. 새 카메라를 달면 렌즈 값부터 모두 다시 잰다'),
+                dict(date='2026-12-22 20:12', pitch_up_deg=7.67, roll_deg=1.79, height_m=0.18, file='docs/calibration/camera_intrinsics_20261222.json',
+                     note='Camera Module 3 Wide 앞면. 세운 체스판 25장, 높이는 사용자 줄자')]
 
 
 # ---- 깔끔한 화면(주행 AR 카메라 창·3D 재료, 11-28): 왜곡을 펴고 카메라가 옆으로 돈 것(롤)을 바로 세운 화면
@@ -128,40 +136,67 @@ GEOM_HISTORY = [dict(date='2026-11-25', pitch_up_deg=7.3, valid_until='2026-11-2
 #   화면: 640×480, 초점 = (fx+fy)/2 × 1.08, 가로 중심 319.5, 세로 중심 195. 줌·중심을 바꿔 가며 골랐다:
 #     1.10·212면 검은 곳 0.13%지만 바닥이 5.9 m부터 보였다. 1.08·195면 왼쪽 아래 쐐기(0.65%, 맨 아래 17줄)만 비고 바닥은 3.07 m부터 → 그 쐐기는 가장자리 화소로 채운다.
 #     기울기(위로 든 각)는 펴지 않는다 — 펴면 바닥이 화면 밖으로 더 나간다. 그래서 RECT의 pitch_up_deg는 GEOM과 같다.
-ROLL_FIX_DEG = 3.8          # 이만큼 돌려야 세로선이 서는 각(initUndistortRectifyMap의 R, 화면 기준 반시계 +)
-RECT_ZOOM = 1.08
-RECT_CY = 195.0             # 세로 중심을 원본(212.3)보다 위로 — 천장을 조금 버리고 바닥을 원본만큼(3.1 m부터) 남긴다
 _rect_cache = {}
 
 
+def _K(g):
+    return np.array([[g.get('fx', g['f']), 0, g['cx']], [0, g['f'], g['cy']], [0, 0, 1.0]])
+
+
 def rect_geom(geom=None):
-    """깔끔한 화면의 기하 — project_floor·row_to_distance에 그대로 넣으면 그 화면 좌표가 나온다(왜곡·롤 없음)."""
+    """깔끔한 화면(왜곡 폄·롤 바로잡음)의 기하 — pixel_to_floor·project_floor에 그대로 넣으면 그 화면 좌표가 나온다(왜곡·롤 없음).
+    웹캠은 11-28에 고른 줌·중심, 12-22 카메라는 OpenCV가 검은 곳이 없게 고른 새 렌즈 행렬(조금 더 좁힘)."""
     g = geom or GEOM
-    f = (g.get('fx', g['f']) + g['f']) / 2 * RECT_ZOOM
-    return {'h': g['h'], 'f': f, 'fx': f, 'cx': 319.5, 'cy': RECT_CY, 'pitch_up_deg': g['pitch_up_deg'], 'roll_deg': 0.0,
-            'w': 640, 'h_px': 480, 'from': 'GEOM + 왜곡 폄 + 롤 %.1f° 바로잡음 + %.2f배' % (ROLL_FIX_DEG, RECT_ZOOM)}
+    W, H = g.get('w', 640), g.get('h_px', 480)
+    if 'rect' in g:
+        q = g['rect']; f = (g.get('fx', g['f']) + g['f']) / 2 * q['zoom']
+        fx, fy, cx, cy, note = f, f, q['cx'], q['cy'], 'GEOM + 왜곡 폄 + 롤 %.1f° 바로잡음 + %.2f배' % (q['R_deg'], q['zoom'])
+    else:
+        key = ('Kn', id(g))
+        if key not in _rect_cache:
+            import cv2
+            Kn, _ = cv2.getOptimalNewCameraMatrix(_K(g), np.array(g.get('dist') or [0] * 5, float), (W, H), 0.0, (W, H), True)
+            _rect_cache[key] = Kn * [[RECT_SHRINK, 1, 1], [1, RECT_SHRINK, 1], [1, 1, 1]]     # 롤을 돌린 만큼 귀퉁이가 비지 않게 조금 더 당긴다
+        Kn = _rect_cache[key]; fx, fy, cx, cy = float(Kn[0, 0]), float(Kn[1, 1]), float(Kn[0, 2]), float(Kn[1, 2])
+        note = 'GEOM + 왜곡 폄 + 롤 %.2f° 바로잡음' % g.get('roll_deg', 0.0)
+    return {'h': g['h'], 'f': fy, 'fx': fx, 'cx': cx, 'cy': cy, 'pitch_up_deg': g['pitch_up_deg'], 'roll_deg': 0.0,
+            'w': W, 'h_px': H, 'from': note}
 
 
-def rect_maps(width=640, height=480):
-    """cv2.remap용 지도 한 쌍(처음 한 번 만들고 둔다). 화면 크기가 다르면 None."""
+RECT_SHRINK = 1.03
+
+
+def rect_R_deg(geom=None):
+    """initUndistortRectifyMap에 넣을 화면 회전(도, 반시계 +) — 이만큼 돌려야 세로선이 선다."""
+    g = geom or GEOM
+    return g['rect']['R_deg'] if 'rect' in g else -g.get('roll_deg', 0.0)
+
+
+ROLL_FIX_DEG = rect_R_deg()          # ar_view 등 옛 이름
+
+
+def rect_maps(width=None, height=None, geom=None):
+    """cv2.remap용 지도 한 쌍(처음 한 번 만들고 둔다). 화면 크기가 그 카메라와 다르면 None."""
     import math
     import cv2
-    if (width, height) != (640, 480):
+    g = geom or GEOM
+    W, H = g.get('w', 640), g.get('h_px', 480)
+    if (width or W, height or H) != (W, H):
         return None
-    if 'maps' not in _rect_cache:
-        g = GEOM; r = rect_geom()
-        K = np.array([[g.get('fx', g['f']), 0, g['cx']], [0, g['f'], g['cy']], [0, 0, 1.0]])
+    key = ('maps', id(g))
+    if key not in _rect_cache:
+        r = rect_geom(g)
         Kn = np.array([[r['fx'], 0, r['cx']], [0, r['f'], r['cy']], [0, 0, 1.0]])
-        t = math.radians(ROLL_FIX_DEG)
+        t = math.radians(rect_R_deg(g))
         R = np.array([[math.cos(t), -math.sin(t), 0], [math.sin(t), math.cos(t), 0], [0, 0, 1.0]])
-        _rect_cache['maps'] = cv2.initUndistortRectifyMap(K, np.array(g.get('dist') or [0] * 5, float), R, Kn, (640, 480), cv2.CV_16SC2)
-    return _rect_cache['maps']
+        _rect_cache[key] = cv2.initUndistortRectifyMap(_K(g), np.array(g.get('dist') or [0] * 5, float), R, Kn, (W, H), cv2.CV_16SC2)
+    return _rect_cache[key]
 
 
-def rectify(frame):
-    """원본 화면 → 깔끔한 화면. 크기가 640×480이 아니면 그대로 돌려준다."""
+def rectify(frame, geom=None):
+    """원본 화면 → 깔끔한 화면. 크기가 그 카메라와 다르면 그대로 돌려준다."""
     import cv2
-    m = rect_maps(frame.shape[1], frame.shape[0])
+    m = rect_maps(frame.shape[1], frame.shape[0], geom)
     return frame if m is None else cv2.remap(frame, m[0], m[1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
 
@@ -169,53 +204,79 @@ def geom_ready(geom=None):
     return (geom or GEOM).get('pitch_up_deg') is not None
 
 
-def row_to_distance(row, height=480, geom=None):
-    """화면 줄(물체 상자 아래 끝) → 카메라에서 바닥 접점까지 수평 거리(m). 기울기를 모르면 None.
-    식: 수평 아래로 본 각 = atan((줄 − cy)/f) − 위 기울기 → 거리 = h / tan(각). 그 각이 0.5° 이하(지평선 근처·위)면 None."""
+def _axes(g):
+    """카메라 좌표(x 오른쪽, y 아래, z 앞)로 본 세상 '위'·수평 앞·로봇 왼쪽 단위 벡터. 롤은 잰 '위' 벡터 그대로(12-22)."""
+    import math
+    p, r = math.radians(g['pitch_up_deg']), math.radians(g.get('roll_deg', 0.0))
+    U = np.array([math.sin(r) * math.cos(p), -math.cos(r) * math.cos(p), math.sin(p)])
+    Fw = np.array([0.0, 0.0, 1.0]) - math.sin(p) * U; Fw /= np.linalg.norm(Fw)
+    return U, Fw, np.cross(U, Fw)
+
+
+def pixel_to_floor(u, v, geom=None):
+    """화면 점(원본, 왜곡 있음) → 바닥 위 (앞 m, 왼쪽 m), 카메라 바로 아래 기준. 지평선 근처·위면 None.
+    12-22: 광각이라 가장자리가 크게 휜다 → 먼저 왜곡을 편다(웹캠은 가운데 근처라 무시했었다)."""
     import math
     g = geom or GEOM
-    if g.get('pitch_up_deg') is None or row > height:
+    if g.get('pitch_up_deg') is None:
         return None
-    if row >= height - 2:
-        return None      # 11-28: 아래 끝이 화면 끝에 잘린 상자 — 실제 접점은 더 가깝고 얼마인지 모른다(17.6°면 2.9 m로 잘못 나왔다)
-    down = math.atan((row - g['cy']) / g['f']) - math.radians(g['pitch_up_deg'])
-    if down <= math.radians(0.5):
+    if g.get('dist'):
+        import cv2
+        x, y = cv2.undistortPoints(np.array([[[float(u), float(v)]]]), _K(g), np.array(g['dist'], float)).ravel()
+    else:
+        x, y = (u - g['cx']) / g.get('fx', g['f']), (v - g['cy']) / g['f']
+    U, Fw, L = _axes(g); d = np.array([x, y, 1.0])
+    up = float(d @ U)
+    if up >= -math.sin(math.radians(0.5)) * float(np.linalg.norm(d)):      # 수평 아래로 0.5° 안쪽이면 거리가 터무니없이 커진다
         return None
-    return g['h'] / math.tan(down)
+    t = g['h'] / -up
+    return float(t * (d @ Fw)), float(t * (d @ L))
 
 
-def project_floor(x, y, pose, geom=GEOM, x_cam=0.0, width=640, height=480):
+def row_to_distance(row, height=None, geom=None):
+    """화면 줄(물체 상자 아래 끝, 가로 가운데로 봄) → 바닥 접점까지 앞 거리(m). 모르면 None."""
+    g = geom or GEOM
+    height = height or g.get('h_px', 480)
+    if g.get('pitch_up_deg') is None or row > height or row >= height - 2:
+        return None      # 11-28: 아래 끝이 화면 끝에 잘린 상자 — 실제 접점은 더 가깝고 얼마인지 모른다
+    r = pixel_to_floor(g['cx'], row, g)
+    return None if r is None else r[0]
+
+
+def project_floor(x, y, pose, geom=GEOM, x_cam=0.0, width=None, height=None):
     """지도 위 바닥 점(x,y)이 카메라 화면 어디에 찍히나 (u, v). 화면 밖이면 None.
-    pose = (로봇 x, 로봇 y, 로봇 yaw°). 카메라는 base_link에서 x_cam만큼 앞, 높이 h, 광축은 위로 pitch_up_deg.
+    pose = (로봇 x, 로봇 y, 로봇 yaw°). 카메라는 base_link에서 x_cam만큼 앞, 높이 h. geom에 dist가 있으면 원본(휜) 화면 좌표.
     바닥이 평평하다고 보고 계산한다 — 벽이나 가구 위 점에는 맞지 않는다(그것은 깊이 카메라 몫)."""
     import math
-    rx, ry, yaw = pose
-    th = math.radians(yaw)
-    dx, dy = x - rx, y - ry
-    fwd = dx * math.cos(th) + dy * math.sin(th) - x_cam
-    left = -dx * math.sin(th) + dy * math.cos(th)
-    if fwd <= 0.05 or geom.get('pitch_up_deg') is None:
+    if geom.get('pitch_up_deg') is None:
         return None
-    h, f, pitch = geom['h'], geom['f'], math.radians(geom['pitch_up_deg'])   # 광축이 위로 든 각
-    # 11-28: 핀홀 그대로(tools/ar_view.project와 같은 식). 예전 식(옆 거리까지 합친 거리로 숙임각을 냄)은 화면 옆쪽에서 어긋났다
-    zc = fwd * math.cos(pitch) - h * math.sin(pitch)
-    if zc <= 0.05:
+    width, height = width or geom.get('w', 640), height or geom.get('h_px', 480)
+    rx, ry, yaw = pose; th = math.radians(yaw); dx, dy = x - rx, y - ry
+    fwd = dx * math.cos(th) + dy * math.sin(th) - x_cam; left = -dx * math.sin(th) + dy * math.cos(th)
+    U, Fw, L = _axes(geom); c = fwd * Fw + left * L - geom['h'] * U
+    if fwd <= 0.05 or c[2] <= 0.05 or abs(c[0] / c[2]) > 2.5 or abs(c[1] / c[2]) > 2.5:     # 화각 밖(왜곡 식은 화각 밖에서 엉뚱해진다)
         return None
-    v = geom['cy'] + f * (fwd * math.sin(pitch) + h * math.cos(pitch)) / zc
-    # 카메라가 +x를 보면 화면 오른쪽은 로봇의 -y(오른쪽)다 → 로봇 왼쪽(+y)은 화면 왼쪽. 11-25 실물 확인에서 뒤집혀 있던 것을 고침
-    u = geom['cx'] - geom.get('fx', f) * left / zc
+    if geom.get('dist'):
+        import cv2
+        uv = cv2.projectPoints(c.reshape(1, 1, 3), np.zeros(3), np.zeros(3), _K(geom), np.array(geom['dist'], float))[0].ravel()
+        back = cv2.undistortPoints(uv.reshape(1, 1, 2), _K(geom), np.array(geom['dist'], float)).ravel()
+        if abs(back[0] - c[0] / c[2]) + abs(back[1] - c[1] / c[2]) > 0.01:
+            return None      # 12-22: 화각 밖(정면 63° 옆) 점이 왜곡 식 때문에 화면 안으로 잘못 찍혔다 — 되돌려 보아 다르면 버린다
+    else:
+        uv = (geom['cx'] + geom.get('fx', geom['f']) * c[0] / c[2], geom['cy'] + geom['f'] * c[1] / c[2])
+    u, v = float(uv[0]), float(uv[1])
     if not (0 <= u < width and 0 <= v < height):
         return None
     return (round(u), round(v))
 
 
-def objects_on_floor(dets, height=480, max_m=2.0):
+def objects_on_floor(dets, height=None, max_m=2.0):
     """검출 상자들 중 '바닥 가까이(아래 끝)에 있고 2 m 안'인 것을 (상자, 거리)로. 낮은 물체 판단의 재료."""
     out = []
     for d in dets:
-        dist = row_to_distance(d[3], height)
-        if dist is not None and dist <= max_m:
-            out.append((d, round(dist, 2)))
+        r = pixel_to_floor((d[0] + d[2]) / 2, d[3]) if d[3] < (height or GEOM.get('h_px', 480)) - 2 else None
+        if r is not None and math.hypot(*r) <= max_m:
+            out.append((d, round(math.hypot(*r), 2)))
     return out
 
 

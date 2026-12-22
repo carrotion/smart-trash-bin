@@ -545,7 +545,7 @@ class Link:
             import camera_detect
             r = camera_detect.rect_geom()
             if camera_detect.geom_ready():               # 렌즈를 재지 않은 카메라의 기하는 보내지 않는다(12-19)
-                body['camera'] = {'stream': '/camera_rect.mjpg', 'still': '/camera_rect.jpg', 'w': 640, 'h': 480,
+                body['camera'] = {'stream': '/camera_rect.mjpg', 'still': '/camera_rect.jpg', 'w': r['w'], 'h': r['h_px'],
                                   'fx': round(r['fx'], 1), 'fy': round(r['f'], 1), 'cx': r['cx'], 'cy': r['cy'],
                                   'pitch_up_deg': r['pitch_up_deg'], 'height_m': r['h'], 'x_cam_m': 0.0}
         except Exception:
@@ -753,10 +753,10 @@ class RobotState:
             for q in d.get('dets', []):
                 if q.get('score', 0) < min_score:
                     continue
-                dist = camera_detect.row_to_distance(q['y2'])
-                if dist is None or dist > 4.0:
+                r = camera_detect.pixel_to_floor((q['x1'] + q['x2']) / 2, q['y2']) if q['y2'] < G.get('h_px', 480) - 2 else None   # 12-22 왜곡 폄
+                if r is None or r[0] > 4.0:
                     continue
-                lateral = ((q['x1'] + q['x2']) / 2 - G['cx']) / G.get('fx', G['f']) * dist
+                dist, lateral = r
                 out.append({'name': q.get('name'), 'score': round(q.get('score'), 2), 'dist_m': round(dist, 2),
                             'x': round(p['x'] + c * dist - s * lateral, 2), 'y': round(p['y'] + s * dist + c * lateral, 2)})
             return out

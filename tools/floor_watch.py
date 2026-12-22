@@ -24,7 +24,7 @@ HFOV_DEG = 50.0          # C270 가로 화각(어림) — 화면 중심에서 �
 NEAR_FLOOR_MAX_M = 1.2    # 미리 보기가 뜻이 있으려면 화면 맨 아래 바닥이 이만큼 가까워야 한다(11-25 각도 9.5°에서 0.6 m)
 
 
-def make_check(api=API, height=480, width=640, keep_names=('person', 'bottle', 'chair', 'backpack', 'handbag',
+def make_check(api=API, height=None, width=None, keep_names=('person', 'bottle', 'chair', 'backpack', 'handbag',
                                                          'suitcase', 'cup', 'book', 'vase', 'potted_plant',
                                                          'couch', 'bed', 'dining_table', 'tv', 'laptop')):
     """floor_check 함수를 만든다. 대시보드에 닿지 않으면 None을 돌려준다(주행기는 확인 없이 그대로 간다)."""
@@ -32,13 +32,13 @@ def make_check(api=API, height=480, width=640, keep_names=('person', 'bottle', '
         urllib.request.urlopen(api + '/api/detect?peek=1', timeout=1.5).read()     # 있는지만 본다(카메라는 안 켠다)
     except Exception:
         return None
-    from camera_detect import row_to_distance, geom_ready
+    from camera_detect import row_to_distance, geom_ready, pixel_to_floor, GEOM
+    height, width = height or GEOM.get('h_px', 480), width or GEOM.get('w', 640)
     if not geom_ready():
         return None          # 11-28: 카메라 기울기가 바뀌어 다시 잴 때까지 거리를 모른다 → 미리 보기 없이 간다(틀린 거리로 멈추지 않게)
     near = row_to_distance(height - 3, height)
     if near is None or near > NEAR_FLOOR_MAX_M:
         return None          # 11-28: 위로 17.6°면 화면에 보이는 가장 가까운 바닥이 2.9 m — 틈 앞 0.3~1 m를 못 본다 → 미리 보기 없이 간다
-    from camera_detect import GEOM
 
     t_wake = {'t': 0.0}
 
@@ -71,11 +71,10 @@ def make_check(api=API, height=480, width=640, keep_names=('person', 'bottle', '
         for q in d.get('dets', []):
             if q.get('name') not in keep_names or q.get('score', 0) < 0.45:
                 continue
-            dist = row_to_distance(q['y2'], height)
-            if dist is None:
+            r = pixel_to_floor((q['x1'] + q['x2']) / 2, q['y2']) if q['y2'] < height - 2 else None     # 12-22: 왜곡을 펴고 앞·옆을 함께
+            if r is None:
                 continue
-            cx = (q['x1'] + q['x2']) / 2
-            lateral = (cx - GEOM['cx']) / GEOM.get('fx', GEOM['f']) * dist     # 화면 중심 기준 옆 거리(m) — 11-28 잰 렌즈 값
+            dist, lateral = r
             out.append((round(dist, 2), round(lateral, 2), q['name']))
         return out
     def ready(min_brightness=35.0):
