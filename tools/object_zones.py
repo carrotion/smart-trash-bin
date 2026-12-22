@@ -215,11 +215,12 @@ def main():
     from tf2_ros import Buffer, TransformListener
     import camera_detect
     import pose_check
+    import pose_doubt
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     publish([]); conf = server_conf(); rclpy.init(); n = rclpy.create_node('object_zones'); got = {}
     n.create_subscription(OccupancyGrid, '/map', lambda m: got.update(map=m), QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL))
     n.create_subscription(LaserScan, '/scan', lambda m: got.update(scan=m), qos_profile_sensor_data)
-    tfb = Buffer(); TransformListener(tfb, n); K = None; shown = []; off = 0.0; last_t = None; said = None; nxt = time.time(); moved = dict(p=None, t=time.time())
+    tfb = Buffer(); TransformListener(tfb, n); K = None; shown = []; off = 0.0; last_t = None; said = None; nxt = time.time(); moved = dict(p=None, t=time.time()); W = None
 
     def pose(t):
         """시각 t(초)의 지도 위 자세. 없으면 None."""
@@ -250,6 +251,10 @@ def main():
             if p is None or time.time() - ts > 1.0:
                 continue
             q = pose_check.scan_points(sc); c, s = math.cos(p[2]), math.sin(p[2])
+            if W is None:
+                W = pose_doubt.Watch(K.F)
+            if W.update(p, q, ts):           # 위치 의심 중(12-22): 틀린 자리로 기억을 만들거나 지우지 않는다 — 12-22 건조대 구역이 로봇 뒤에 생긴 일
+                say('위치 의심 — 라이다가 지도와 안 맞는다. 물건 기억을 멈춘다(자리를 다시 찾을 때까지)'); continue
             pts = np.stack([p[0] + c * q[:, 0] - s * q[:, 1], p[1] + s * q[:, 0] + c * q[:, 1]], 1); K.clear_gone(p, pts); rec = None
             if moved['p'] is None or math.hypot(p[0] - moved['p'][0], p[1] - moved['p'][1]) > MOVE_D or abs(pose_check._wrap(p[2] - moved['p'][2])) > MOVE_YAW:
                 moved.update(p=p, t=time.time())
