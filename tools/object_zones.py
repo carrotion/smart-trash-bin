@@ -128,12 +128,36 @@ class Tracker:
                 if sum(T['cells'].get((i + a, j + b), 0) for a in (-1, 0, 1) for b in (-1, 0, 1)) >= CELL_HITS]      # 이웃 칸까지 세어 자세 흔들림을 받아 준다
         if T['n'] < MIN_FRAMES or len(good) < 2:
             return
+        good = self._trim(T, good)
         p = footprint(good); A = keepout.area(p)
         if not AREA[0] <= A <= AREA[1]:
             self.notes.append(f'{T["name"]} 넓이 {A:.2f} m² — 쓰지 않음'); return
         if keepout.dist(pose[0], pose[1], p) < ROBOT_GAP:
             self.notes.append(f'{T["name"]}: 로봇이 너무 가까워 {"그대로 둠" if T["poly"] else "만들지 않음"}'); return
         T['poly'] = p
+
+    def _trim(self, T, good):
+        """물건 크기 상식(12-25): 칸들을 덩어리(JOIN 안으로 이어짐)로 나누고, 전체 길이가 그 물건 깊이(LABELS)를 넘으면
+        덜 찍힌 덩어리부터 뺀다. 12-25 건조대(길이 약 1.4 m) 뒤 0.9 m의 식탁 다리 칸(44장 중 4번)이 끼어 구역이 대각선 2.2 m로
+        부풀어 주방 통로를 막았다. 가장 많이 찍힌 덩어리는 남긴다."""
+        depth = next((d for n, d in self.labels.values() if n == T['name']), 1.6)
+        G = np.array(good); lab = -np.ones(len(G), int); k = 0
+        for i in range(len(G)):
+            if lab[i] >= 0:
+                continue
+            lab[i] = k; st = [i]
+            while st:
+                j = st.pop(); nb = np.nonzero((lab < 0) & (np.hypot(*(G - G[j]).T) <= JOIN))[0]; lab[nb] = k; st.extend(nb.tolist())
+            k += 1
+        sup = [sum(T['cells'].get((int(math.floor(x / CELL)), int(math.floor(y / CELL))), 0) for x, y in G[lab == c]) for c in range(k)]
+        keep = set(range(k))
+        def span(ks):
+            P = G[np.isin(lab, list(ks))]; return float(np.hypot(P[:, None, 0] - P[None, :, 0], P[:, None, 1] - P[None, :, 1]).max()) if len(P) > 1 else 0.0
+        for c in sorted(range(k), key=lambda c: sup[c]):
+            if span(keep) <= depth or len(keep) == 1:
+                break
+            keep.discard(c); self.notes.append(f'{T["name"]}: 길이 {depth} m 넘어 덜 찍힌 덩어리({sup[c]}번) 뺌')
+        return [tuple(g) for g in G[np.isin(lab, list(keep))]]
 
     def clear_gone(self, pose, pts):
         """구역을 꿰뚫어 본 광선이 충분한데 그 안에 새 점이 없으면 치워진 것."""

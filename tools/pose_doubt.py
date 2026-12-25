@@ -7,7 +7,7 @@
   같은 순간 카메라 장소 알아보기(서버 MegaLoc)는 보는 방향을 10° 안팎으로 맞히지만 거리는 1.9~2 m 틀린다(12-22 22:4x 실측).
 
 규칙(층마다 하나의 일):
-  1. 의심 — 라이다 위치 확인(pose_check.judge: 벽 위 80%, 못 미치면 지도 전체에서 다시 찾아 같은 자리인지)을 늘 돌린다.
+  1. 의심 — 라이다 위치 확인(lidar_ok: 벽 위 80%, 못 미치면 지도 전체에서 찾은 후보 셋 안에 믿는 자리가 있는지)을 늘 돌린다.
      ENTER_N번 잇달아 "안 맞음"이면 의심, EXIT_N번 잇달아 맞으면 풀림. 한 번 튀는 것(사람이 지나감)으로 흔들리지 않게.
   2. 기억 막기 — 의심하는 동안 본 것은 기억(물건 구역)에 넣지 않는다. object_zones가 doubt_blocks()로 묻는다.
   3. 다시 찾기 — 라이다로 지도 전체를 찾는다(pose_check.seek). 1등이 벽 위 RELOC_RATIO 이상이고 2등과 충분히 다르면(AMBIG) 그 자리.
@@ -36,6 +36,7 @@ CAM_MIN_SIM = 0.35      # 카메라 장소 답의 1등 닮음이 이보다 낮�
 KNOWN_FRAC_MIN = 0.70   # 스캔 점 중 지도의 아는 칸에 떨어진 비율이 이보다 낮으면 "지도에 없는 곳을 보고 있다" = 의심.
                         #   pose_check는 아는 칸의 점이 40개 미만이면 판단하지 않는데(출발용), 12-22 기록 시험에서 놓친 옮김 39번이 모두 이 경우였다.
                         #   맞는 자세에서 이 비율은 하위 1%가 0.83(12-19 3,675장) — 0.70이면 맞는 자세는 하나도 안 걸린다
+TRACK_SCORE = 0.85      # 믿는 자리 근처 후보의 점수가 1등의 이 비율 이상이면 그 자리로 본다. 11-28 위치 잡기가 2.6 m 튄 때는 0.78이었다
 SAME_D, SAME_YAW = 0.30, math.radians(15)   # 다시 찾은 자리가 정답과 "같다"고 보는 범위(시험 채점용)
 
 
@@ -57,13 +58,23 @@ class Doubt:
 
 
 def lidar_ok(F, pose, pts):
-    """믿는 자리가 라이다와 맞나(의심 층의 한 번 판정): pose_check.judge + 아는 칸 비율."""
-    r = P.judge(F, pose, pts)
-    return r['ok'] and (r['on'] + r['free']) / max(1, r['n']) >= KNOWN_FRAC_MIN
+    """믿는 자리가 라이다와 맞나(의심 층의 한 번 판정). 벽 위 비율·아는 칸 비율이 되면 맞음. 비율만 모자라면 지도 전체에서 찾은
+    후보 셋 안에 믿는 자리가 있고 점수가 1등과 비슷한지 본다 — 조금 전까지 거기 있었으니 닮은 자리가 또 있어도 의심할 까닭이 아니다.
+    12-25 실제 주행에서 헛의심 17번 모두 후보 하나가 믿는 자리와 7 cm 안이었다(물건 배치가 지도와 달라 비율만 낮음).
+    출발 전 확인(pose_check.judge, 주행기)은 더 엄하다: 둘째 후보와도 확실히 달라야 한다. 그쪽은 바꾸지 않는다."""
+    r = P.check(F, pose, pts)
+    if (r['on'] + r['free']) / max(1, r['n']) < KNOWN_FRAC_MIN:
+        return False
+    if P.verdict(r)[0]:
+        return True
+    if r['ratio'] < P.SEEK_RATIO_MIN:
+        return False
+    c = P.seek(F, pts, keep=3)
+    return any(s >= TRACK_SCORE * c[0][0] and math.hypot(x - pose[0], y - pose[1]) <= P.SEEK_D and abs(_wrap(th - pose[2])) <= P.SEEK_YAW for s, x, y, th in c)
 
 
 class Watch:
-    """늘 도는 곳(object_zones)용: 한 장마다 가볍게 보고(check), 못 미칠 때만 지도 전체 다시 찾기(judge, 파이 약 0.4초)를
+    """늘 도는 곳(object_zones)용: 한 장마다 가볍게 보고(check), 못 미칠 때만 지도 전체 다시 찾기(lidar_ok, 파이 약 0.4초)를
     SEEK_EVERY초에 한 번 돌린다. on이면 의심 중 — 기억에 넣지도 지우지도 않는다."""
     SEEK_EVERY = 5.0
 
@@ -71,11 +82,11 @@ class Watch:
         self.F, self.D, self.last = F, Doubt(), (-1e9, None)
 
     def update(self, pose, pts, t=None):
-        t = time.time() if t is None else t; r = P.check(self.F, pose, pts)
-        ok = P.verdict(r)[0] and (r['on'] + r['free']) / max(1, r['n']) >= KNOWN_FRAC_MIN
-        if not ok and (r['on'] + r['free']) / max(1, r['n']) >= KNOWN_FRAC_MIN:
+        t = time.time() if t is None else t; r = P.check(self.F, pose, pts); known = (r['on'] + r['free']) / max(1, r['n']) >= KNOWN_FRAC_MIN
+        ok = known and P.verdict(r)[0]
+        if known and not ok:
             if t - self.last[0] >= self.SEEK_EVERY:
-                self.last = (t, P.judge(self.F, pose, pts)['ok'])
+                self.last = (t, lidar_ok(self.F, pose, pts))
             ok = bool(self.last[1])
         return self.D.update(ok, t)
 
@@ -256,7 +267,6 @@ def bag_replay(a):
 
 def live(a):
     import rclpy
-    from rclpy.duration import Duration
     from rclpy.time import Time
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import LaserScan
@@ -267,8 +277,11 @@ def live(a):
     while time.time() < end and 'scan' not in got:
         rclpy.spin_once(n, timeout_sec=0.2)
     pts = P.scan_points(got['scan']); bel = None
+    end = time.time() + 3            # 기다리는 동안 직접 돌려야 TF가 들어온다(12-25: timeout만 주니 스택이 켜져 있는데도 "믿는 자리 없음")
+    while time.time() < end and not tfb.can_transform('map', 'base_link', Time()):
+        rclpy.spin_once(n, timeout_sec=0.1)
     try:
-        tr = tfb.lookup_transform('map', 'base_link', Time(), timeout=Duration(seconds=2.0)).transform
+        tr = tfb.lookup_transform('map', 'base_link', Time()).transform
         bel = (tr.translation.x, tr.translation.y, P._yaw(tr.rotation))
     except Exception:
         pass

@@ -55,6 +55,11 @@ k = seen(); z = k.zones()
 check('건조대 → 구역 하나, 다리 사이도 구역 안', len(z) == 1 and all(keepout.inside(x, y, z[0]['poly']) for x, y in LEGS + [(2.0, 0.28), (2.4, 0.28)]), z and (z[0]['name'], round(keepout.area(z[0]['poly']), 2)))
 check('구역 서버의 검사를 통과하는 모양', len(keepout.clean_zones(z)) == 1 and len(z[0]['poly']) <= keepout.MAX_PTS)
 check('뒤쪽 벽까지 번지지 않음', max(p[0] for p in z[0]['poly']) < 3.1)
+kt = Z.Tracker(F, GEOM); far = [(3.7, 0.9)]                       # 12-25: 건조대 뒤 0.9 m 식탁 다리가 같은 상자 방향에 가끔(4장에 1번) 보임
+for i in range(8):
+    p = (0.03 * i, 0.28, 0.0); kt.observe(p, scan(p, LEGS + (far if i % 4 == 0 else [])), [('감옥', 0.6, box(p, LEGS))], i)
+zt = kt.zones()
+check('물건 길이(1.6 m)를 넘게 덜 찍힌 뒤쪽 점은 구역에서 뺌', len(zt) == 1 and not keepout.inside(3.7, 0.9, zt[0]['poly']) and all(keepout.inside(x, y, zt[0]['poly']) for x, y in LEGS), zt and round(keepout.area(zt[0]['poly']), 2))
 check('사진 2장으로는 만들지 않음', not seen(2).zones())
 check('모르는 이름·낮은 점수는 무시', not seen(label='person').zones() and not seen(score=0.1).zones())
 k3 = Z.Tracker(F, GEOM)
