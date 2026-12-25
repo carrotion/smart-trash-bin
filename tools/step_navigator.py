@@ -222,8 +222,15 @@ class StepNavigator:
         if m is None or sc is None or here is None:
             return None
         if self._field is None:
-            self._field = pose_check.Field.from_msg(m)
-        return pose_check.judge(self._field, here, pose_check.scan_points(sc))       # 물건이 늘어 비율이 낮으면 지도 전체에서 다시 찾아 본다(12-19)
+            self._field = pose_check.Field.from_msg(m); self._recent = pose_check.Recent(self._field)
+        pts = pose_check.scan_points(sc); r = pose_check.judge(self._field, here, pts)       # 물건이 늘어 비율이 낮으면 지도 전체에서 다시 찾아 본다(12-19)
+        if not r['ok']:                              # 그래도 안 맞으면 하루 안에 여기서 본 모습과 견준다(12-25 복도 택배 상자)
+            ok, why = self._recent.ask(here, pts)
+            if ok:
+                print(f'자리 확인: 지도와 {r["ratio"] * 100:.0f}%, {why}', flush=True); r.update(ok=True, why='')
+            elif why:
+                r['why'] += ', ' + why
+        return r
 
     def set_zones(self, zones):
         self._zones = tuple(zones); self._zone_pts = tuple(keepout.boundary_points(zones))

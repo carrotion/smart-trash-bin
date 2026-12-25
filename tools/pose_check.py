@@ -20,7 +20,7 @@
     python3 tools/pose_check.py --bag bags/20261011_155553_explore1 --map ~/maps/home_20261011     # 분포 측정
     python3 tools/pose_check.py --live            # 지금 켜진 스택에서 한 번 재 본다(움직이지 않음)
 """
-import argparse, collections, math, os, sys
+import argparse, collections, math, os, sys, time
 
 import numpy as np
 
@@ -60,6 +60,45 @@ def scan_points(scan, lidar_x=LIDAR_X, rmin=0.25, rmax=8.0):
     r = np.asarray(scan.ranges, np.float32); a = scan.angle_min + np.arange(len(r)) * scan.angle_increment
     ok = np.isfinite(r) & (r >= max(rmin, scan.range_min)) & (r <= min(rmax, scan.range_max))
     return np.stack([lidar_x + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], 1)
+
+
+# 최근 본 모습(2026-12-25): 저장 지도는 그린 날의 집이다. 12-25 복도에 택배 상자가 놓이자 자리는 맞는데(아침 스캔과 4 cm 안에서 가장 잘 맞음)
+#   지도 벽 위가 70%라 출발을 거절했다. 며칠 뒤 없어질 상자라 지도를 고치지 않고, 하루 안에 집을 돌며 본 점을 지도 위에 얹어 같은 기준으로 본다.
+#   틀린 자리의 기록이 섞이면 틀린 자리를 "맞다"고 하게 된다 → 앞뒤 RECENT_BRACKET초 안에 저장 지도만으로 맞다고 확인된 장이 있고, 그 사이 자세가 안 튄 장만 쓴다.
+#   RECENT_MIN_H보다 새 기록은 안 쓴다: 12-25 멈춰 선 채 자기가 막 찍은 장이 섞여 "100% 맞음"이 나왔다 — 틀린 자리에 서서 찍었어도 같은 답이 나온다.
+RECENT_H = 24.0; RECENT_MIN_H = 0.5; RECENT_BRACKET = 60.0; RECENT_HITS = 3; RECENT_JUMP = 0.5
+
+
+def recent_points(F, tours, now=None):
+    """집 한 바퀴 기록(frames.jsonl)들에서 믿을 만한 장의 라이다 점 [(장 번호, x, y)] N×3."""
+    import json
+    now = time.time() if now is None else now; out = []; k = 0
+    for d in tours:
+        R = [json.loads(x) for x in open(os.path.join(d, 'frames.jsonl'))]; R = [r for r in R if r.get('scan') and RECENT_MIN_H * 3600 <= now - r['t'] < RECENT_H * 3600]
+        seg = []; prev = None
+        for r in R + [None]:
+            if r is None or (prev is not None and (math.hypot(r['x'] - prev['x'], r['y'] - prev['y']) > RECENT_JUMP or r['t'] - prev['t'] > 5.0)):
+                good = []
+                for q in seg:
+                    p = np.asarray(q['scan'], np.float32)[:, :2]; i, j, ok = F.cells(p[:, 0], p[:, 1]); kn = ok & ~F.unk[j, i]
+                    if kn.sum() >= 20 and (F.D[j, i][kn] <= NEAR).mean() >= RATIO_MIN:
+                        good.append(q['t'])
+                g = np.asarray(good)
+                for q in seg:
+                    if len(g) and ((g <= q['t']) & (g >= q['t'] - RECENT_BRACKET)).any() and ((g >= q['t']) & (g <= q['t'] + RECENT_BRACKET)).any():
+                        out += [(k, p[0], p[1]) for p in q['scan']]; k += 1
+                seg = []
+            seg.append(r); prev = r
+    return np.asarray(out, np.float32).reshape(-1, 3)
+
+
+def with_recent(F, P3):
+    """지도 F에 최근 본 점을 벽으로 얹은 새 Field. RECENT_HITS장 넘게 찍힌 칸만(지나가던 사람 빼기)."""
+    if not len(P3):
+        return F
+    i, j, ok = F.cells(P3[:, 1], P3[:, 2]); u = np.unique(np.stack([P3[ok, 0].astype(np.int64), j[ok], i[ok]], 1), axis=0)     # 장마다 칸 하나씩만 센다
+    H = np.zeros(F.occ.shape, np.int32); np.add.at(H, (u[:, 1], u[:, 2]), 1); hit = H >= RECENT_HITS
+    return Field(F.occ | hit, F.unk & ~hit, F.res, F.ox, F.oy)
 
 
 def check(F, pose, pts, lidar_x=LIDAR_X, rays=False):
@@ -149,6 +188,55 @@ def seek(F, pts, step=0.10, dyaw=3.0, npts=70, sigma=0.07, keep=2):
             if len(cand) >= 4:
                 break
     return sorted((_refine(F, E, pts, p) for p in cand), reverse=True)[:keep]
+
+
+def local_best(F, pose, pts, rad=1.2, step=0.10, dyaw=6.0, yaw=30.0, npts=90, sigma=0.07):
+    """pose 둘레 rad·±yaw 안에서 스캔이 가장 잘 맞는 자리 (점수, x, y, yaw)."""
+    E = np.exp(-(F.D / sigma) ** 2).astype(np.float32); E[F.D >= 0.295] = 0
+    q = pts[np.linspace(0, len(pts) - 1, min(npts, len(pts))).astype(int)]; g = np.arange(-rad, rad + 1e-6, step); gx, gy = (v.ravel()[:, None] for v in np.meshgrid(g, g)); C = []
+    for a in np.radians(np.arange(-yaw, yaw + 1e-6, dyaw)):
+        c, s = math.cos(pose[2] + a), math.sin(pose[2] + a)
+        i, j, ok = F.cells(pose[0] + gx + c * q[:, 0] - s * q[:, 1], pose[1] + gy + s * q[:, 0] + c * q[:, 1]); v = (E[j, i] * ok).mean(1)
+        C += [(float(v[k]), pose[0] + float(gx[k, 0]), pose[1] + float(gy[k, 0]), pose[2] + float(a)) for k in np.argsort(v)[::-1][:3]]
+    C.sort(reverse=True); top = []
+    for c in C:                                      # 서로 다른 봉우리 셋만 곱게
+        if all(math.hypot(c[1] - t[1], c[2] - t[2]) > 0.2 or abs(c[3] - t[3]) > math.radians(9) for t in top):
+            top.append(c)
+        if len(top) == 3:
+            break
+    return max(_refine(F, E, q, (float(x), float(y), t)) for _, x, y, t in top)
+
+
+def judge_recent(G, pose, pts):
+    """저장 지도로는 안 맞을 때만 묻는 두 번째 눈: 최근 본 모습을 얹은 지도 G(with_recent)에서 (1) 벽 위 비율이 같은 기준을 넘고
+    (2) 둘레 1.2 m·±30° 안에서 가장 잘 맞는 자리가 바로 여기다. (1)만으로는 30 cm 밀린 자리의 18%를 맞다고 했다(12-25 시험, G는 벽 칸이 거의 두 배).
+    → (맞는가, 설명)"""
+    r = check(G, pose, pts)
+    if r['on'] + r['free'] < KNOWN_MIN or r['ratio'] < RATIO_MIN:
+        return False, f"최근 본 모습과도 {(r['ratio'] or 0) * 100:.0f}%만 맞음"
+    b = local_best(G, pose, pts); d, dy = math.hypot(b[1] - pose[0], b[2] - pose[1]), abs(_wrap(b[3] - pose[2]))
+    if d > SEEK_D or dy > SEEK_YAW:
+        return False, f'최근 본 모습으로는 {d:.2f} m·{math.degrees(dy):.0f}° 옆이 더 맞음'
+    return True, f"최근 본 모습과 {r['ratio'] * 100:.0f}% 맞고 둘레에서 가장 잘 맞는 자리"
+
+
+class Recent:
+    """~/ar_scan의 하루 안 집 돌기 기록으로 judge_recent를 묻는다. 기록은 처음 물을 때와 RELOAD초마다 읽는다(약 1초).
+    다른 지도 좌표로 찍은 기록은 저장 지도와 안 맞으니 recent_points의 확인에서 빠진다."""
+    RELOAD = 300.0
+
+    def __init__(self, F, root='~/ar_scan'):
+        self.F, self.root, self.t, self.G = F, os.path.expanduser(root), -1e9, None
+
+    def ask(self, pose, pts):
+        import glob
+        if time.monotonic() - self.t > self.RELOAD:
+            self.t = time.monotonic(); fs = [f for f in glob.glob(os.path.join(self.root, 'tour_*', 'frames.jsonl')) if time.time() - os.path.getmtime(f) < RECENT_H * 3600]
+            try:
+                P3 = recent_points(self.F, [os.path.dirname(f) for f in fs]); self.G = with_recent(self.F, P3) if len(P3) else None
+            except (OSError, ValueError, KeyError) as e:
+                self.G = None; print('최근 본 모습을 못 읽음:', e, flush=True)
+        return judge_recent(self.G, pose, pts) if self.G is not None and len(pts) else (False, '')
 
 
 def judge(F, pose, pts):

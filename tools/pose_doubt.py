@@ -61,7 +61,7 @@ def lidar_ok(F, pose, pts):
     """믿는 자리가 라이다와 맞나(의심 층의 한 번 판정). 벽 위 비율·아는 칸 비율이 되면 맞음. 비율만 모자라면 지도 전체에서 찾은
     후보 셋 안에 믿는 자리가 있고 점수가 1등과 비슷한지 본다 — 조금 전까지 거기 있었으니 닮은 자리가 또 있어도 의심할 까닭이 아니다.
     12-25 실제 주행에서 헛의심 17번 모두 후보 하나가 믿는 자리와 7 cm 안이었다(물건 배치가 지도와 달라 비율만 낮음).
-    출발 전 확인(pose_check.judge, 주행기)은 더 엄하다: 둘째 후보와도 확실히 달라야 한다. 그쪽은 바꾸지 않는다."""
+    출발 전 확인(pose_check.judge, 주행기)은 더 엄하다: 둘째 후보와도 확실히 달라야 한다. 둘 다 못 미치면 최근 본 모습(P.Recent)을 묻는다."""
     r = P.check(F, pose, pts)
     if (r['on'] + r['free']) / max(1, r['n']) < KNOWN_FRAC_MIN:
         return False
@@ -79,14 +79,14 @@ class Watch:
     SEEK_EVERY = 5.0
 
     def __init__(self, F):
-        self.F, self.D, self.last = F, Doubt(), (-1e9, None)
+        self.F, self.D, self.last, self.recent = F, Doubt(), (-1e9, None), P.Recent(F)
 
     def update(self, pose, pts, t=None):
         t = time.time() if t is None else t; r = P.check(self.F, pose, pts); known = (r['on'] + r['free']) / max(1, r['n']) >= KNOWN_FRAC_MIN
         ok = known and P.verdict(r)[0]
         if known and not ok:
             if t - self.last[0] >= self.SEEK_EVERY:
-                self.last = (t, lidar_ok(self.F, pose, pts))
+                self.last = (t, lidar_ok(self.F, pose, pts) or self.recent.ask(pose, pts)[0])     # 하루 안에 본 모습과도 견준다(12-25)
             ok = bool(self.last[1])
         return self.D.update(ok, t)
 
