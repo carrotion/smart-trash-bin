@@ -10,7 +10,7 @@
     ~/ar_scan/<시각>/bag/                /scan·/tf·/tf_static·/odometry/filtered 녹화
     ~/ar_scan/<시각>/tour.json           장소마다 결과(도착·시간·점까지 거리), 둘러보기 결과
 올리기: 장마다 집 안 서버 POST /v1/robots/<기기>/scan/frame {session, seq, t, place, moving, pose{x,y,yaw_deg}, jpeg_b64}
-      (서버 주소·토큰은 server_link와 같은 ~/.config/smart-trash-bin/). 실패한 장은 건너뛴다 — 로봇에는 다 남는다.
+      (서버 주소·토큰은 server_link와 같은 ~/.config/smart-trash-bin/). 실패한 장은 건너뛰고, 주행이 끝나면 그 장만 다시 올린다(--resend 세션).
 카메라 기하: tools/camera_detect.GEOM (11-28 체스판 렌즈 값 fx 849.5·fy 857·cx 316.1·cy 212.3, 높이 14 cm, 몸통 가운데, 위 기울기 14.4° — 그 전 7.3°).
 
     python3 tools/house_tour.py                 # 지금 장소 목록 전부, 가까운 순서
@@ -77,6 +77,34 @@ class Uploader(threading.Thread):
         while not self.q.empty() and time.time() < end:
             time.sleep(0.5)
         self.q.put(None); self.join(10)
+
+
+def resend(out, limit=None):
+    """못 올린 장만 로봇에 남은 파일로 다시 올린다. 12-25: 드레스룸 쪽 와이파이 음영에서 130장이 빠졌다(한 장마다 5초를 기다리는
+    동안 줄 200장이 찼다). 연달아 5번 안 되면 그만둔다. tour.json의 failed를 남은 것으로 고친다. 돌려주는 값: (올린 수, 남은 수)"""
+    import base64, server_link as S
+    tj = os.path.join(out, 'tour.json'); tour = json.load(open(tj)); up = tour.get('upload') or {}; left = sorted(set(up.get('failed') or []))
+    rows = {r['i']: r for r in map(json.loads, open(os.path.join(out, 'frames.jsonl')))}
+    base, token = S.read_conf(); link = S.Link(base, 'trashbin', token); done = []; bad = 0
+    for i in left[:limit]:
+        r = rows[i]
+        with open(os.path.join(out, 'frames', f'{i:06d}.jpg'), 'rb') as f:
+            jpg = f.read()
+        body = dict(session=tour['session'], seq=i, t=r['t'], place=r['place'], moving=r['moving'], pose=dict(x=r['x'], y=r['y'], yaw_deg=r['yaw_deg']), jpeg_b64=base64.b64encode(jpg).decode())
+        if r.get('scan') is not None:
+            body['scan'] = r['scan']
+        code, _ = link.call('POST', f'/v1/robots/{link.device}/scan/frame', body, timeout=5.0)
+        if code == 200:
+            done.append(i); bad = 0
+        else:
+            bad += 1; print(f'  {i}: 응답 {code}', flush=True)
+            if bad >= 5:
+                break
+    up['failed'] = [i for i in left if i not in set(done)]; up['resent'] = up.get('resent', 0) + len(done); tour['upload'] = up
+    with open(tj + '.tmp', 'w') as f:
+        json.dump(tour, f, ensure_ascii=False, indent=1)
+    os.replace(tj + '.tmp', tj)
+    return len(done), len(up['failed'])
 
 
 class Recorder(threading.Thread):
@@ -170,7 +198,11 @@ def main():
     ap.add_argument('--frame-s', type=float, default=0.5); ap.add_argument('--no-bag', action='store_true')
     ap.add_argument('--no-return', action='store_true', help='끝나고 출발 자리로 돌아오지 않음')
     ap.add_argument('--no-upload', action='store_true', help='집 안 서버로 올리지 않음(로봇에만 남김)')
+    ap.add_argument('--resend', metavar='세션', help='주행하지 않고, 그 세션에서 못 올린 장만 다시 올린다'); ap.add_argument('--limit', type=int, help='--resend에서 이만큼만')
     a = ap.parse_args()
+    if a.resend:
+        n, left = resend(os.path.join(os.path.expanduser('~/ar_scan'), os.path.basename(a.resend.rstrip('/'))), a.limit)
+        print(f'다시 올림 {n}장, 남음 {left}장'); return 0 if not left or a.limit else 1
     # 11-28: 아침 첫 시도를 SIGTERM으로 끊었더니 finally가 안 돌아 `ros2 bag record`가 고아로 2시간 46분 남았다(626 MB).
     #   SIGTERM도 Ctrl-C처럼 받아 정리(녹화·올리기 마무리·tour.json)를 거치게 한다
     def _term(*_):
@@ -277,6 +309,8 @@ def main():
                       open(os.path.join(out, 'tour.json'), 'w'), ensure_ascii=False, indent=1)
             print(f'끝: 장소 {sum(r["ok"] for r in res)}/{len(route)}, 화면 {rec.n}장(실패 {rec.fail})'
                   + (f', 올림 {up.ok}장(실패 {up.fail}, 버림 {up.dropped})' if up else '') + f', {(time.time() - t_all) / 60:.1f}분 → {out}', flush=True)
+            if up and up.failed:                     # 음영을 벗어난 뒤라 대개 된다. 안 되면 나중에 --resend
+                print('못 올린 장 다시 올림 {}장, 남음 {}장'.format(*resend(out)), flush=True)
     finally:
         state.close()
     return 0 if res and all(r['ok'] for r in res) else 1
