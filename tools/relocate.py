@@ -38,7 +38,7 @@ def main():
     rclpy.init(); n = rclpy.create_node('relocate'); got = {}
     n.create_subscription(LaserScan, '/scan', lambda m: got.update(scan=m), qos_profile_sensor_data)
     n.create_subscription(Odometry, a.odom_topic, lambda m: got.update(v=(m.twist.twist.linear.x, m.twist.twist.angular.z)), 10)
-    n.create_subscription(OccupancyGrid, '/map', lambda m: got.update(map=m), QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL))
+    n.create_subscription(OccupancyGrid, os.environ.get('MAP_TOPIC', '/map'), lambda m: got.update(map=m), QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL))
     pub = n.create_publisher(PoseWithCovarianceStamped, '/initialpose', 1)
     par = n.create_client(GetParameters, '/slam_toolbox/get_parameters'); tfb = Buffer(); TransformListener(tfb, n)
 

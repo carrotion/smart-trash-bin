@@ -74,7 +74,8 @@ def generate_launch_description():
     planner_server = Node(
         package='nav2_planner', executable='planner_server',
         name='planner_server', output='screen',
-        parameters=[nav2_params_file])
+        parameters=[nav2_params_file],
+        remappings=[('/map', '/map_edited')])     # 사람이 고친 것을 얹은 지도(tools/keepout_server.py, 12-25). 고친 것이 없으면 /map과 같다
     behavior_server = Node(
         package='nav2_behaviors', executable='behavior_server',
         name='behavior_server', output='screen',
@@ -157,6 +158,7 @@ def generate_launch_description():
     step_server = ExecuteProcess(
         cmd=['python3', '-u', os.path.join(repo_tools, 'step_nav_action_server.py')],
         output='screen',
+        additional_env={'MAP_TOPIC': '/map_edited'},
         condition=IfCondition(PythonExpression(["'", LaunchConfiguration('navigator'), "' == 'step'"])))
 
     # 금지 구역 서버(파이썬 도구) — 항상 뜬다. 켜질 때 지난 구역을 치워 둔다(SLAM이 새 원점으로 새 지도를 그리므로)

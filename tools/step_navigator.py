@@ -191,7 +191,7 @@ class StepNavigator:
         node.create_subscription(String, '/keepout_zones', self._on_zones,
                                  QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL))
         from nav_msgs.msg import OccupancyGrid
-        node.create_subscription(OccupancyGrid, '/map', self._on_map,
+        node.create_subscription(OccupancyGrid, os.environ.get('MAP_TOPIC', '/map'), self._on_map,
                                  QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL))
         self.pub = node.create_publisher(Twist, cmd_topic, 10)
         self.tfb = Buffer(); self.tfl = TransformListener(self.tfb, node)

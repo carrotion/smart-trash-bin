@@ -23,7 +23,7 @@ import base64, collections, hashlib, json, os, signal, stat, statistics, subproc
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import killproc
+import killproc, map_layers
 
 CONF = os.path.expanduser('~/.config/smart-trash-bin')
 STATE = os.path.expanduser('~/.local/state/smart-trash-bin')
@@ -41,6 +41,7 @@ ACTIVE_PLACES = os.path.expanduser('~/maps/active_places.json')   # 새 지도�
 LX = 0.054                # base_link → base_laser (tf_static)
 SEEN_S = 2.0              # 사람이 보이는 동안 얼굴 부분을 올리는 간격(규약 3.8)
 PLACE_AREA_M = 0.30      # 방 이름 목표: 앞이 막혀 더 못 가도 장소 점에서 이 안이면 도착(11-27 사용자 승인)
+LAYERS_S = 3.0           # 지도 덧그림이 바뀌었나 보는 간격(규약 3.13)
 TELEMETRY_S = 1.0        # 파이 화면에만 있던 것(관제 요약·구동·라이다·파이 상태)을 서버 화면으로(2026-12-13 사용자 결정)
 SCENE_S = 1.0            # 주행 AR용 장면(자세·경로·라이다 점·검출)을 올리는 간격(2026-11-25)
 PATH_FILE = os.path.expanduser('~/.local/state/smart-trash-bin/path.json')
@@ -63,6 +64,9 @@ COMMANDS = {
     'cancel': {'args': {'id': '명령 번호(없으면 지금 하는 것)', 'target': 'mission|speech|all'}, 'rejects': []},
     'go_to': {'args': {'place': '장소 이름', 'x': 'm', 'y': 'm'}, 'rejects': ['no_stack', 'battery', 'busy', 'invalid']},
     'return_home': {'args': {}, 'rejects': ['no_stack', 'battery', 'busy']},
+    'layers_set': {'args': {'map_id': '저장 지도 이름', 'base_version': '고치기 전 판', 'zones': '[{id,name,poly}]', 'places': '[{name,x,y}]', 'edits': '[{id,type:free|wall,label,poly}]'},
+                   'rejects': ['map_mode', 'version', 'robot_inside', 'invalid']},      # 12-25 화면에서 지도 고치기(규약 3.13)
+    'relocate': {'args': {}, 'rejects': ['no_stack', 'busy']},
     'estop': {'args': {}, 'rejects': []},      # 12-13: 서버 화면의 비상정지 — 모터 대시보드와 같은 절차. 멈추는 명령이라 늘 받는다
 }
 
@@ -142,6 +146,7 @@ class Link:
         self.last_phase = collections.OrderedDict()     # 명령 번호 → 마지막으로 보낸 ack 본문
         self.rtts = collections.deque(maxlen=20); self.fails = collections.deque(maxlen=20)
         self.lock = threading.Lock(); self.stop = threading.Event(); self.doing = None
+        self.layers_dir = map_layers.DIR; self.layers_sent = None      # 지도 덧그림(규약 3.13)
         self.geo = geo_source                 # 지도·자리(map_snapshot(), moving(), pose()) — 규약 3.9. 없으면 지도·자리를 올리지 않는다
         self.map_sent = {}                    # map_id → (map_version, 내용 해시)
         self.faces = {}                       # 이름 → (마지막으로 본 시각(clock), 닮은 정도). 메모리에만 둔다
@@ -301,12 +306,57 @@ class Link:
                 result = self.go(typ, cmd.get('args') or {})
             elif typ == 'estop':
                 result = self.estop()
+            elif typ == 'layers_set':
+                result = self.layers_set(cmd.get('args') or {})
+            elif typ == 'relocate':
+                result = self.relocate()
             else:
                 result = self.cancel(cmd.get('args') or {})
         finally:
             self.doing = None
         self.ack(cid, 'finished', result=result)
         return result['outcome']
+
+    def layers_set(self, args):
+        p = self.geo.pose() if self.geo else None
+        ok, why, msg = map_layers.apply(args, (p['x'], p['y']) if p else None, self.layers_dir)
+        self.send_layers()                            # 거절이어도 지금 판을 다시 보낸다 — 화면이 맞춰 다시 고칠 수 있게
+        return {'outcome': 'done', 'ok': True, 'note': msg} if ok else {'outcome': 'failed', 'ok': False, 'reason': why, 'note': msg}
+
+    def send_layers(self, force=True):
+        """규약 3.13 — 지금 저장 지도의 층. force가 아니면 바뀌었을 때만."""
+        d = map_layers.get(self.layers_dir)
+        if d is None:
+            return 'no_map'
+        key = (d['map_id'], d['version'], json.dumps(d['suggest'], sort_keys=True))
+        if not force and key == self.layers_sent:
+            return 'same'
+        code = self._post_live('map_layers', dict(d, live_map_id=getattr(self.geo, 'map_id', None) if self.geo and self.geo.map_ok() else None))
+        if code == 200:
+            self.layers_sent = key
+        return code
+
+    def layers_loop(self):
+        while not self.stop.is_set():
+            try:
+                self.send_layers(force=False)
+            except Exception as e:
+                print(f'지도 층 올리기 실패: {type(e).__name__} {e}', flush=True)
+            self.stop.wait(LAYERS_S)
+
+    def relocate(self):
+        """자리 다시 찾기(tools/relocate.py). 로봇은 움직이지 않는다. 확신하지 못하면 failed와 그 말."""
+        if not self.geo or not self.geo.map_ok():
+            return {'outcome': 'failed', 'ok': False, 'reason': 'no_stack'}
+        if self.mission_proc is not None and self.mission_proc.poll() is None:
+            return {'outcome': 'failed', 'ok': False, 'reason': 'busy'}
+        try:
+            r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'relocate.py')], capture_output=True, text=True, timeout=90,
+                               env=dict(os.environ, MAP_TOPIC='/map_edited'))
+        except subprocess.TimeoutExpired:
+            return {'outcome': 'failed', 'ok': False, 'reason': 'timeout'}
+        t = (r.stdout or r.stderr).strip()[-600:]
+        return {'outcome': 'done', 'ok': True, 'note': t} if r.returncode == 0 else {'outcome': 'failed', 'ok': False, 'reason': 'not_sure', 'note': t}
 
     def reject_reason(self, typ):
         """움직이는 명령을 받을 수 있는 상태인가(규약 3.2 거절 사유). keepout·자리 검사는 주행기가 직접 거절한다."""
@@ -604,6 +654,8 @@ class Link:
             loops.append(self.scene_loop)
         if self.telemetry_source:
             loops.append(self.telemetry_loop)
+        if self.geo:
+            loops.append(self.layers_loop)
         threads = [threading.Thread(target=f, daemon=True) for f in loops]
         for t in threads:
             t.start()

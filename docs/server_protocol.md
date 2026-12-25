@@ -271,7 +271,7 @@
 - `{session, seq, t, place, moving, pose{x,y,yaw_deg}, jpeg_b64, scan?}` — `tools/house_tour.py`
 - **`scan`(12-13 추가, 서버 쪽 요청)**: 그 순간 라이다 점, 지도 좌표 `[[x,y],…]`, 3 m 안, 고르게 솎아 최대 60점(약 1 KB). 지도 자세가 없으면 칸을 뺀다(하위 호환)
 
-### 3.13 `map_layers`·`layers_set` — 화면에서 지도 고치기 (초안, 2026-12-25)
+### 3.13 `map_layers`·`layers_set` — 화면에서 지도 고치기 (2026-12-25, 로봇 쪽 구현됨)
 
 **왜**: 로봇의 지도 화면을 끈 뒤(12-19) 금지 구역·장소를 고칠 곳이 없어졌다. 12-25에는 가구를 옮겼는데(소파를 다른 방에서 거실로) 지도에 반영할 방법이 없었다.
 
@@ -283,13 +283,15 @@
 | `places` | `[{name, x, y}]` | 이름 붙인 장소(이미 있음) |
 | `edits` | `[{id, type, poly, label}]` | `type`: `free` = 여기 있던 물건이 없어졌다 / `wall` = 여기 물건이 생겼다. 나중 것이 이긴다(**새로 만든다**) |
 
-- **`POST /v1/robots/{기기}/map_layers`** (로봇 → 서버, 바뀔 때와 다시 붙었을 때): `{map_id, version, zones, places, edits, suggest}`. 좌표는 지도 좌표(m, 3.9절).
-  - `suggest`: 로봇이 라이다로 찾은 "지도와 달라진 곳" `[{type, poly, seen, label}]`. **화면은 보여 주기만 하고, 사용자가 누른 것만 `edits`로 보낸다.**
+- **`POST /v1/robots/{기기}/map_layers`** (로봇 → 서버, 바뀔 때와 다시 붙었을 때): `{map_id, live_map_id, version, zones, places, edits, suggest}`. 좌표는 지도 좌표(m, 3.9절).
+  - `map_id`는 저장 지도 이름. 주행 중이면 `live_map_id`(3.9절 `live-…`)가 같은 좌표계의 지금 지도다. 주행하지 않아도 보낸다. `version`은 내용으로 만든 8자 해시(순서 없음).
+  - `suggest`: 로봇이 라이다로 찾은 "지도와 달라진 곳" `[{type, poly, seen, cells, label}]`. **화면은 보여 주기만 하고, 사용자가 누른 것만 `edits`로 보낸다.**
 - **명령 `layers_set`** (서버 → 로봇): `{map_id, base_version, zones?, places?, edits?}`. 보낸 층은 **통째로 바꾸고** 안 보낸 층은 그대로 둔다.
   - 거절: `version`(`base_version`이 지금과 다름 — 새 `map_layers`를 받고 다시), `map_mode`(다른 지도), `robot_inside`(로봇이 새 금지 구역·물건 안에 서게 됨), `invalid`.
-  - 로봇은 바꾸기 전 파일을 남긴다. 끝나면 `finished/done`과 새 `map_layers`를 보낸다.
+  - 거절은 `finished/failed`와 `reason`·`note`(사람이 읽을 말)로 알리고, 지금 층을 다시 보낸다.
+  - 로봇은 바꾸기 전 파일을 남긴다(`~/maps/backup/`). 끝나면 `finished/done`과 새 `map_layers`를 보낸다.
 - **명령 `relocate`**: 자리 다시 찾기. 인자 없음. 확신하지 못하면 `failed`와 이유.
-- **명령 `map_save`**: `{name}`. 그리는 중인 지도 저장. `explore`는 3.2절 그대로.
+- **명령 `map_save`**: `{name}`. 그리는 중인 지도 저장(**아직 구현 안 함**). `explore`는 3.2절 그대로.
 - `ttl_s`는 30초를 권한다(사람이 누른 일이라 늦게 되면 놀란다).
 
 ## 4. 정할 값 — 파이에서 재서 정한다

@@ -309,6 +309,7 @@ def main():
                       open(os.path.join(out, 'tour.json'), 'w'), ensure_ascii=False, indent=1)
             print(f'끝: 장소 {sum(r["ok"] for r in res)}/{len(route)}, 화면 {rec.n}장(실패 {rec.fail})'
                   + (f', 올림 {up.ok}장(실패 {up.fail}, 버림 {up.dropped})' if up else '') + f', {(time.time() - t_all) / 60:.1f}분 → {out}', flush=True)
+            subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'map_suggest.py'), '--write'], stdout=subprocess.DEVNULL, timeout=120, check=False)   # 지도와 달라진 곳 제안(규약 3.13)
             if up and up.failed:                     # 음영을 벗어난 뒤라 대개 된다. 안 되면 나중에 --resend
                 print('못 올린 장 다시 올림 {}장, 남음 {}장'.format(*resend(out)), flush=True)
     finally:

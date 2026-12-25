@@ -104,7 +104,7 @@ def main():
     #   재현이 안 됐다 → 그 순간의 지도가 있어야 planner 설정·다른 planner를 같은 상황에서 비교할 수 있다
     from rclpy.qos import QoSProfile, DurabilityPolicy
     latest_map = {}
-    srv_node.create_subscription(OccupancyGrid, '/map', lambda m: latest_map.update(m=m),
+    srv_node.create_subscription(OccupancyGrid, os.environ.get('MAP_TOPIC', '/map'), lambda m: latest_map.update(m=m),
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
     dumped = set()
 

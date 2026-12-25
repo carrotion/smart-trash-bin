@@ -23,6 +23,10 @@ KP=/home/carrotian/smart-trash-bin/tools/killproc.py
 case "$1" in
   start)
     EXTRA=""
+    # 지도 덧그림(12-25, tools/map_layers.py): 저장 지도면 그 지도의 고침을 쓰고, 새 지도를 그리면 비운다(좌표계가 다르다)
+    python3 -c "
+import sys; sys.path.insert(0, '/home/carrotian/smart-trash-bin/tools'); import map_layers
+map_layers.set_active('$MAP' or None)" || exit 1
     if [ -n "$MAP" ]; then
       # 저장된 지도로 시작. ⚠️ 자리 찾기는 라이다 서비스의 스캔(관제 대시보드 경유)을 쓰므로 서비스를 내리기 **전에** 한다
       T=/home/carrotian/smart-trash-bin/tools; B=$HOME/maps/$MAP
@@ -95,7 +99,7 @@ PY
     fi
     # 카메라로 알아본 물건(건조대 등)을 임시 금지 구역으로(12-19). 새로 놓인 물건은 저장 지도와 견줘야 알므로 MAP으로 켤 때만
     if [ -n "$MAP" ]; then      # "[ ] && … &"로 쓰면 뒤에 남은 셸이 출력 통로를 붙잡아 "start | tail"이 끝나지 않았다(12-19)
-      nohup nice -n 10 python3 -u /home/carrotian/smart-trash-bin/tools/object_zones.py > /tmp/object_zones.log 2>&1 < /dev/null &
+      MAP_TOPIC=/map_edited nohup nice -n 10 python3 -u /home/carrotian/smart-trash-bin/tools/object_zones.py > /tmp/object_zones.log 2>&1 < /dev/null &
     fi
     if [ "$2" = explore ] && [ -n "$MAP" ]; then
       echo "저장 지도 주행 스택 기동(탐색기 없음, 목표를 줘야 움직임). 로그: $LOG"; exit 0

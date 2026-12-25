@@ -242,7 +242,7 @@ def main():
     import pose_doubt
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     publish([]); conf = server_conf(); rclpy.init(); n = rclpy.create_node('object_zones'); got = {}
-    n.create_subscription(OccupancyGrid, '/map', lambda m: got.update(map=m), QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL))
+    n.create_subscription(OccupancyGrid, os.environ.get('MAP_TOPIC', '/map'), lambda m: got.update(map=m), QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL))
     n.create_subscription(LaserScan, '/scan', lambda m: got.update(scan=m), qos_profile_sensor_data)
     tfb = Buffer(); TransformListener(tfb, n); K = None; shown = []; off = 0.0; last_t = None; said = None; nxt = time.time(); moved = dict(p=None, t=time.time()); W = None
 
