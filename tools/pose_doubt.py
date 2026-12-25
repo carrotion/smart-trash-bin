@@ -168,6 +168,10 @@ def replay(a):
         print(f'  다시 찾기 {nm}: 맞게 옮김 {g}, **틀리게 옮김 {b}**, 모름 {u}  (잡은 {dt}번 중)')
 
 
+def _fmt(p):
+    return '없음' if p is None else f"({p[0]:+.2f},{p[1]:+.2f},{math.degrees(p[2]):+.0f}°)"
+
+
 def _bag_scans(bag, every=5):
     """녹화에서 (t, 믿는 자세, 로봇 기준 점, 움직이는 중) — 스캔 every장마다 한 장(약 2 Hz). 자세는 그 녹화의 map→odom ∘ odom→base_link."""
     import collections
@@ -203,7 +207,9 @@ def bag_replay(a):
     tot = dframes = eps = 0; bad_reloc = good_reloc = unk = 0; per = []
     for b in bags:
         D = Doubt(); prev = False; n0 = tot; e0 = eps; skip = 0
+        t_first = None
         for t, pose, pts, mv in _bag_scans(b):
+            t_first = t if t_first is None else t_first
             if len(pts) < 40:
                 continue
             r = P.check(F, pose, pts)
@@ -221,10 +227,12 @@ def bag_replay(a):
                     good_reloc += 1
                 else:
                     bad_reloc += 1
+                print(f"  헛의심 {os.path.basename(os.path.dirname(b))} t+{t - t_first:.0f}s 믿는 ({pose[0]:+.2f},{pose[1]:+.2f},{math.degrees(pose[2]):+.0f}°) 벽 위 {(r['ratio'] or 0) * 100:.0f}% 아는 칸 {(r['on'] + r['free']) / max(1, r['n']) * 100:.0f}% 점 {len(pts)} 움직임 {mv} → {rr['how']} {_fmt(rr['pose'])} | {rr['why']}", flush=True)
             prev = on
-            if tot % 7 == 0:
+            if tot % 7 == 0 and ok:              # 정답으로 쓸 순간은 기록 자세가 라이다와 맞을 때만(11-28 녹화에 위치 잡기가 2.6 m 튄 구간이 있다)
                 pool.append((pose, pts))
         per.append((os.path.basename(os.path.dirname(b)), tot - n0, eps - e0))
+        print(time.strftime('%H:%M:%S'), *per[-1], f'(거름 {skip})', flush=True)
     print('녹화별 (판정 수, 의심 번):', per)
     print(f'[맞는 자세, 원본 스캔] {tot}번 판정(약 2 Hz): 의심 상태 {dframes}({dframes / max(1, tot) * 100:.1f}%), 의심 {eps}번 → 다시 찾기: 같은 자리 {good_reloc}, **엉뚱한 자리 {bad_reloc}**, 모름 {unk}')
     rng = np.random.default_rng(2); n = det = g = b_ = u = 0
@@ -241,7 +249,8 @@ def bag_replay(a):
         elif math.hypot(rr['pose'][0] - true[0], rr['pose'][1] - true[1]) <= SAME_D and abs(_wrap(rr['pose'][2] - true[2])) <= SAME_YAW:
             g += 1
         else:
-            b_ += 1
+            b_ += 1; c = rr['cands']
+            print(f"  틀리게 옮김: 정답 {_fmt(true)} 믿던 {_fmt(bel)} → {rr['how']} {_fmt(rr['pose'])} | {rr['why']} | 후보 " + ', '.join(f"{_fmt(k['pose'])} {k['score']:.2f}/{k['ratio'] * 100:.0f}%" for k in c), flush=True)
     print(f'[옮김, 원본 스캔] {n}번: 의심으로 잡음 {det}({det / max(1, n) * 100:.0f}%) → 다시 찾기(라이다): 맞게 옮김 {g}, **틀리게 옮김 {b_}**, 모름 {u}')
 
 
