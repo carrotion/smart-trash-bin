@@ -18,7 +18,7 @@
       벽 정면 = 벽 법선(house): E(+p)=0°, N(+q)=90°, W(−p)=180°, S(−q)=−90°.
       왼쪽 30° = +30°(반시계, house +).
 
-안전: 정지·자세 안정(0.5초) 확인 뒤에만 촬영. 배터리 11.1 V 미만이거나 tier가 ok가 아니면 다음 동작을 시작하지 않는다(warn2 11.0·critical 10.7은 motor_dashboard가 그대로 보호).
+안전: 정지·자세 안정(0.5초) 확인 뒤에만 촬영. 배터리 11.1 V 미만이거나 warn2 이상이면 다음 동작을 시작하지 않는다(11.1 V까지 작업은 12-26 사용자 결정, warn1은 알림만)(warn2 11.0·critical 10.7은 motor_dashboard가 그대로 보호).
       로봇 한 대·한 세션. 스택: MAP=… tools/nav_test_stack.sh start explore (step_nav_action_server 포함).
       중지(Ctrl-C/SIGTERM) 시 돌고 있는 목표를 취소한다(house_tour와 같은 Goer).
 
@@ -44,12 +44,13 @@ TURN_TOL_DEG = 4.0              # 실제 yaw가 목표에서 이보다 벗어나
 POS_TOL_M = 0.065               # 실제 xy가 목표에서 이보다 멀면 한 번 더 보낸다
 
 # 벽별 정면(법선, house 도)
-WALL_YAW_H = {'E': 0.0, 'N': 90.0, 'W': 180.0, 'S': -90.0, 'C': 180.0}   # C: 복도 길이 방향(-p, 서쪽)
+WALL_YAW_H = {'E': 0.0, 'N': 90.0, 'W': 180.0, 'S': -90.0, 'C': 180.0, 'D': 0.0}   # C: 복도 길이 방향(-p, 서쪽), D: 그 반대(+p)
 # 뷰 순서: 왼쪽 30° → 정면 → 오른쪽 30° (요청 순서)
 VIEW_OFF = [('L', 30.0), ('C', 0.0), ('R', -30.0)]
 VIEW_OFF_BACK = VIEW_OFF + [('B', 180.0)]     # 4번째: 벽 반대쪽(180°) — 거실 재촬영(12-26)에서 300장 안팎·반대 벽 시점 늘리기
 PERSON_WAIT_S = 20.0          # 사람이 화면에 보이면 이만큼 기다렸다가, 계속 보이면 그 컷만 건너뜀
 PERSON_POLL_S = 2.0
+PERSON_WEAK = 0.30            # 이보다 약하고 움직이지 않으면 물건으로 보고 찍되, 행에 person_doubt를 남긴다(사람이 나중에 확인)
 PERSON_CONF = 0.12            # 로컬 YOLOX-nano 사람 문턱(작게 보이는 사람도 포함하려고 낮춤)
 
 # 안방 촬영 계획(2026-12-25, 저장 지도+현재 라이다 클리어런스 ≥0.25 m 로 고른 자리).
@@ -123,10 +124,18 @@ CORRIDOR_ROWS = [
      '복도 한 줄(폭 1.0~1.1 m<1.6 m): 중심 q≈1.55, p 2.90→-1.90 0.40 m 간격 13자리. p=0.10은 왼쪽 장애물을 피해 q=1.70. 복도 길이 방향(-p) 기준 L30/C/R30. C1-14(p=-2.30)는 화장실 금지구역 경계 0.31 m라 제외(금지구역 0.5 m 여유)'),
 ]
 
+# 복도 반대 방향(2026-12-27): 12-26 촬영은 -p 방향만 봐서 정지점마다 한쪽뿐이었다. 같은 자리를 끝에서부터 거꾸로 오며 +p 방향을 찍는다.
+# 상자를 치워서 p=0.10도 가운데(q=1.55)에 선다.
+CORRIDOR_BACK_ROWS = [
+    ('D', 'D1', [(p, 1.55) for p in (-1.90, -1.50, -1.10, -0.70, -0.30, 0.10, 0.50, 0.90, 1.30, 1.70, 2.10, 2.50, 2.90)],
+     '복도 한 줄 반대 방향: q=1.55, p -1.90→2.90 0.40 m 간격 13자리, 복도 길이 방향(+p) 기준 L30/C/R30'),
+]
+
 PLANS = {
     'bedroom': dict(place='안방', rows=BEDROOM_ROWS),
     'living': dict(place='거실', rows=LIVING_ROWS, views=VIEW_OFF_BACK),   # 37자리 × 4장 × 조명 2회 = 296장
     'corridor': dict(place='복도', rows=CORRIDOR_ROWS, views=VIEW_OFF),
+    'corridor_back': dict(place='복도', rows=CORRIDOR_BACK_ROWS, views=VIEW_OFF),
 }
 
 
@@ -213,20 +222,27 @@ class Capturer:
         self.fail = 0
         self._person_det = None
 
-    def person_in_jpg(self, jpg):
+    def persons_in_jpg(self, jpg):
+        """사람으로 보이는 것들 [(점수, 가운데 x, 가운데 y)] (원본 화소)."""
         if self._person_det is None:
             from camera_detect import Detector
             self._person_det = Detector(keep=(0,), conf=PERSON_CONF, threads=1)
         import numpy as np, cv2
         img = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
         if img is None:
-            return False
-        h, w = img.shape[:2]
+            return []
+        h, w = img.shape[:2]; y0, y1, xl, xr = int(0.2 * h), int(0.8 * h), int(0.42 * w), int(0.58 * w); out = []
         # 전체 + 좌우 42% 크롭(작게 보이는 배경 사람까지 잡기 — 12-26 21:20 C1-10C/C1-11C가 전체 화면에선 놓쳤다)
-        for crop in (img, img[int(0.2*h):int(0.8*h), :int(0.42*w)], img[int(0.2*h):int(0.8*h), int(0.58*w):]):
-            if any(q[4] >= PERSON_CONF for q in self._person_det.detect(crop)):
-                return True
-        return False
+        for crop, dx, dy in ((img, 0, 0), (img[y0:y1, :xl], 0, y0), (img[y0:y1, xr:], xr, y0)):
+            out += [(round(float(q[4]), 2), int((q[0] + q[2]) / 2 + dx), int((q[1] + q[3]) / 2 + dy)) for q in self._person_det.detect(crop) if q[4] >= PERSON_CONF]
+        return out
+
+    @staticmethod
+    def still_weak(looks):
+        """기다리는 내내 본 것이 모두 약하고(PERSON_WEAK 미만) 제자리면 사람이 아니라 물건으로 본다.
+        12-27: 꽃 그림 액자가 0.12로 걸려 사람이 없는데도 9컷을 건너뛰었다. 진짜 사람은 대개 0.7 이상."""
+        P = [p for l in looks for p in l]
+        return len(looks) >= 3 and all(p[0] < PERSON_WEAK for p in P) and all(min(math.hypot(p[1] - q[1], p[2] - q[2]) for q in looks[0]) < 20 for p in P)
 
     def capture(self, meta, target_yaw_house):
         """정지 확인 → 카메라 원본(1280×720) → 자세 재확인 → 저장 → 업로드 큐. 성공 시 행 dict."""
@@ -236,7 +252,7 @@ class Capturer:
         p1 = wait_stopped(self.state)
         if p1 is None:
             raise RuntimeError('정지·자세 안정이 확인되지 않음')
-        jpg = None; frame_t = None; person_since = None
+        jpg = None; frame_t = None; person_since = None; looks = []; seen = []
         for attempt in range(40):
             try:
                 with urllib.request.urlopen(CAM + '/camera.jpg?raw=1', timeout=8) as r:
@@ -250,7 +266,8 @@ class Capturer:
                     jpg = None; time.sleep(0.3); continue
             except Exception:
                 jpg = None; time.sleep(0.3); continue
-            if self.person_in_jpg(jpg):
+            seen = self.persons_in_jpg(jpg); looks = looks + [seen] if seen else []
+            if seen and not (time.time() - (person_since or time.time()) > PERSON_WAIT_S / 2 and self.still_weak(looks)):
                 if person_since is None:
                     person_since = time.time()
                     print('   사람이 화면에 보여 기다리는 중… (최대 %d초)' % int(PERSON_WAIT_S), flush=True)
@@ -283,6 +300,8 @@ class Capturer:
                    moving=False, place=PLACE, scan=scan, spot=meta['spot'], wall=meta['wall'], row=meta['row'],
                    view=meta['view'], target_yaw_deg=round(world_yaw(target_yaw_house), 1),
                    goal_x=meta['x'], goal_y=meta['y'], jpeg_bytes=len(jpg))
+        if seen:
+            row['person_doubt'] = seen; print(f'   사람인지 확인할 것: {seen} — 약하고 움직이지 않아 찍음', flush=True)
         self.log.write(json.dumps(row, ensure_ascii=False) + '\n'); self.log.flush()
         os.fsync(self.log.fileno())
         if self.up:
@@ -372,10 +391,12 @@ def main():
             print('❌ 카메라 화면이 안 나온다 — 선을 확인할 것. 출발하지 않음'); return 2
         v, tier, avg = battery()
         print(f'{time.strftime("%H:%M:%S")} 세션 {session} — 기록 {out}, 시작 자세 world ({p0["x"]:+.2f},{p0["y"]:+.2f}) yaw {p0["yaw_deg"]:+.1f}°, 배터리 {v} V ({tier})', flush=True)
-        if tier not in (None, 'ok') or (v is not None and v < MIN_START_V):
+        if tier not in (None, 'ok', 'warn1') or (v is not None and v < MIN_START_V):
             print(f'❌ 배터리 여유 없음({v} V, {tier}) — 시작하지 않음'); return 3
 
         done, old = load_done(out)
+        shot = {(r.get('spot'), r.get('view')) for r in map(json.loads, open(os.path.join(out, 'frames.jsonl')))} if resume else set()
+        done -= {r['spot'] for r in (old or {}).get('results', []) for v in r['views'] if v.get('skipped') == 'person' and (r['spot'], v['view']) not in shot}   # 사람 때문에 건너뛴 컷은 이어 하기에서 다시 찍는다
         tour = old or dict(session=session, kind=f'방 하나 3DGS 촬영({PLACE})', plan_name=a.plan, place=PLACE, created=time.strftime('%Y-%m-%d %H:%M:%S'),
                            house_rot_deg=HOUSE_ROT_DEG, wall_yaw_house=WALL_YAW_H, start=p0,
                            plan=[dict(wall=w, row=r, spots=len(pts), note=note,
@@ -409,7 +430,7 @@ def main():
                     if spot in done:
                         continue
                     v, tier, avg = battery()
-                    if tier not in (None, 'ok') or (v is not None and v < MIN_START_V):
+                    if tier not in (None, 'ok', 'warn1') or (v is not None and v < MIN_START_V):
                         stop_reason = f'배터리 {v} V ({tier}) — 다음 자리 시작 안 함'; break
                     x, y = house_to_world(p, q)
                     base = WALL_YAW_H[wall]
