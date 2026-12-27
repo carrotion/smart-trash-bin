@@ -82,7 +82,7 @@ PY
       # 그래서 상태를 직접 보고, 안 깨어 있으면 여기서 깨운다. Nav2의 60초 안에 끝나야 하므로 costmap 대기보다 먼저 한다
       sleep 4
       for i in $(seq 1 10); do
-        S=$(timeout 10 ros2 lifecycle get /slam_toolbox 2>/dev/null | awk '{print $1}')
+        S=$(timeout 10 ros2 lifecycle get /slam_toolbox 2>/dev/null | tr -d '\r' | grep -oE 'active|unconfigured|inactive|finalized|configuring|activating' | tail -1)
         [ "$S" = active ] && break
         if [ "$S" = unconfigured ] && [ $i -ge 3 ]; then echo "위치 잡기 노드가 안 깨어 있어 직접 깨움"; timeout 60 ros2 lifecycle set /slam_toolbox configure; fi
         [ "$S" = inactive ] && timeout 60 ros2 lifecycle set /slam_toolbox activate

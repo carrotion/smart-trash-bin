@@ -17,7 +17,7 @@
     python3 tools/house_tour.py 거실 주방 식탁   # 고른 장소만, 적은 순서대로
     python3 tools/house_tour.py --no-look        # 둘러보기 없이 지나가기만
 
-스택이 저장 지도로 켜져 있어야 한다(MAP=… tools/nav_test_stack.sh start). 두 번 연속 실패하면 멈춘다. 배터리는 mission_go가 본다(11.4 V).
+스택이 저장 지도로 켜져 있어야 한다(MAP=… tools/nav_test_stack.sh start). 두 번 연속 실패하면 멈춘다. 배터리는 mission_go가 본다(11.1 V).
 """
 import argparse, json, math, os, signal, subprocess, sys, threading, time, urllib.request
 

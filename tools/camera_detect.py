@@ -113,8 +113,9 @@ WEBCAM_GEOM = {'h': 0.14, 'f': 857.0, 'fx': 849.5, 'pitch_up_deg': 13.0, 'cy': 2
                'rect': {'R_deg': 3.8, 'zoom': 1.08, 'cx': 319.5, 'cy': 195.0}}      # 옛 웹캠(11-22~12-19) — 옛 기록 사진을 다시 볼 때만
 # 12-22 Camera Module 3 Wide(1280×720, 센서 2304×1296 전체를 줄임). 렌즈: 체스판 27장 유리식 왜곡 모형 RMS 0.76 px(camera_intrinsics_20261222.json).
 #   기울기: 1.005 m 앞에 세운 체스판 25장 → 위로 7.67°(±0.17), 롤 +1.79°(카메라 기준 '위' 벡터가 화면 오른쪽으로 기움). 라이다 거리(1.03 m)와 3 cm 안.
-#   높이: 사용자가 줄자로 잰 렌즈 가운데 18 cm. ⚠️ 판이 수납장에 기대 1° 누우면 기울기도 1° 틀린다 — 바닥 주행에서 사람 발끝·라이다로 다시 맞춰 볼 것
-GEOM = {'h': 0.18, 'f': 541.6, 'fx': 541.9, 'cx': 635.6, 'cy': 360.1, 'pitch_up_deg': 7.67, 'roll_deg': 1.79, 'w': 1280, 'h_px': 720,
+#   높이: 12-22 사용자가 줄자로 잰 렌즈 가운데 18 cm → 12-25 저녁 카메라를 새로 달며 케이블을 정리하고 12-26 확인한 높이 17.5 cm(사용자).
+#   ⚠️ 판이 수납장에 기대 1° 누우면 기울기도 1° 틀린다 — 바닥 주행에서 사람 발끝·라이다로 다시 맞춰 볼 것
+GEOM = {'h': 0.175, 'f': 541.6, 'fx': 541.9, 'cx': 635.6, 'cy': 360.1, 'pitch_up_deg': 7.89, 'roll_deg': 0.0, 'w': 1280, 'h_px': 720,
         'dist': [-1.44, 1.0701, -0.002, -0.0004, -0.1189, -1.4024, 0.976, -0.0593], 'intrinsics_file': 'docs/calibration/camera_intrinsics_20261222.json'}
 # 기울기 이력 — 새 렌즈 값 기준. 11-25(오전 기록 주행까지)는 같은 자세 사진 10쌍의 회전 차이 7.6°와 11-25 바닥 세 점(7.2~8.1°)으로 다시 풀었다
 GEOM_HISTORY = [dict(date='2026-11-25', pitch_up_deg=7.3, valid_until='2026-11-28 10:29', file='docs/calibration/camera_geometry_20261125.json',
@@ -126,7 +127,10 @@ GEOM_HISTORY = [dict(date='2026-11-25', pitch_up_deg=7.3, valid_until='2026-11-2
                 dict(date='2026-12-19 18:47', pitch_up_deg=13.0, valid_until='2026-12-19 19:24(웹캠 뗌)', file='docs/calibration/camera_intrinsics_20261128.json',
                      note='사용자가 다시 올림. tour_20261219_190956 안방 사진 28장 중앙 12.9°. 새 카메라를 달면 렌즈 값부터 모두 다시 잰다'),
                 dict(date='2026-12-22 20:12', pitch_up_deg=7.67, roll_deg=1.79, height_m=0.18, file='docs/calibration/camera_intrinsics_20261222.json',
-                     note='Camera Module 3 Wide 앞면. 세운 체스판 25장, 높이는 사용자 줄자')]
+                     note='Camera Module 3 Wide 앞면. 세운 체스판 25장, 높이는 사용자 줄자'),
+                dict(date='2026-12-26 16:10', pitch_up_deg=7.89, roll_deg=0.0, height_m=0.175, file='docs/calibration/camera_geometry_20261226.json',
+                     valid_until=None,
+                     note='12-25 저녁 재장착·케이블 정리 뒤. 높이 17.5 cm(사용자 줄자). 복도 오른쪽 수납장 벽-바닥 경계 10줄(1.34~1.81 m): 위 7.89°(사분위 7.76~7.94). 수직 이음매 3개로 롤 -0.15°(≈0). 렌즈 값은 12-22 그대로')]
 
 
 # ---- 깔끔한 화면(주행 AR 카메라 창·3D 재료, 11-28): 왜곡을 펴고 카메라가 옆으로 돈 것(롤)을 바로 세운 화면

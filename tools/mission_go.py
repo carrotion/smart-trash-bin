@@ -2,7 +2,7 @@
 """저장 지도 위 미션 이동 — 지도 좌표 목표를 차례로 주행기 액션(step_navigate_to_pose)에 보낸다 (2026-11-01).
 
 탐색기 없이 "거기로 가" 하는 것의 시험·실사용 도구. 목표 하나가 실패하면 멈춘다(다음 목표로 넘어가지 않는다 — 어디서 왜 막혔는지 먼저 본다).
-목표마다 배터리를 보고(11.4 V 미만이면 시작 안 함), 도착하면 지도 위 자세와 주행기가 잰 자리 검사 값을 남긴다. Ctrl-C/종료 신호면 목표를 취소한다.
+목표마다 배터리를 보고(11.1 V 미만이면 시작 안 함 — 12-26 11.4에서 0.3 V 내림, warn2 11.0은 그대로), 도착하면 지도 위 자세와 주행기가 잰 자리 검사 값을 남긴다. Ctrl-C/종료 신호면 목표를 취소한다.
 
     python3 tools/mission_go.py 북쪽방:-1.0,5.1 복도:-0.1,-5.0 제자리:0.66,0.49
     python3 tools/mission_go.py 거실:3.58,3.18,0.30 둘러보기:3.58,3.18,,90   # 이름:x,y[,장소 반경 m[,마지막 방향 도]]
@@ -18,7 +18,7 @@ from rclpy.duration import Duration
 from nav2_msgs.action import NavigateToPose
 from tf2_ros import Buffer, TransformListener
 
-MIN_V = 11.4
+MIN_V = 11.1     # 12-26: 11.4→11.1. warn2 11.0·critical 10.7은 그대로(보호 여유 유지)
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
