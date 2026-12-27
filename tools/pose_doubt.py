@@ -17,6 +17,7 @@
 
     python3 tools/pose_doubt.py --replay          # 12-19 기록으로 시험(헛의심·옮김 잡기·다시 찾기, 라이다만 vs 라이다+카메라)
     python3 tools/pose_doubt.py --bags            # ~/ar_scan 녹화 11개의 원본 스캔으로 같은 시험
+    python3 tools/pose_doubt.py --live --look    # 모르면 제자리에서 90°씩 돌아보며 다시 찾는다(로봇이 돈다)
     python3 tools/pose_doubt.py --live [--apply]  # 지금 켜진 로봇에서 한 번(--apply면 찾은 자리를 위치 잡기에 넣는다, 로봇은 안 움직임)
 """
 import argparse, json, math, os, sys, time
@@ -266,6 +267,49 @@ def bag_replay(a):
     print(f'[옮김, 원본 스캔] {n}번: 의심으로 잡음 {det}({det / max(1, n) * 100:.0f}%) → 다시 찾기(라이다): 맞게 옮김 {g}, **틀리게 옮김 {b_}**, 모름 {u}')
 
 
+LOOK_TURN, LOOK_CLEAR, LOOK_STOP = math.radians(90), 0.32, 0.25   # 한 번에 도는 각 / 돌기 전에 둘레가 이만큼(m) 비어야 / 도는 중 이보다 가까우면 멈춤
+
+
+def _look_turn(n, got):
+    """모르겠으면 사람처럼 고개를 돌린다: 제자리에서 왼쪽으로 90°. 자리를 옮기지 않으니 지도 위 자리를 몰라도 된다. → 못 돈 이유('' = 돌았음)
+    주행 스택이 켜져 있으면 돌지 않는다(주행기와 명령이 겹친다)."""
+    import rclpy
+    from geometry_msgs.msg import Twist
+    from nav_msgs.msg import Odometry
+    from rclpy.qos import qos_profile_sensor_data
+    from sensor_msgs.msg import Imu
+    from turn_to_angle import TurnToAngle, yaw_of
+    if n.count_publishers('/cmd_vel_nav'):
+        return '주행 프로그램이 켜져 있음'
+    if 'turner' not in got:
+        S = {}; pub = n.create_publisher(Twist, '/cmd_vel', 10)
+        got['subs'] = [n.create_subscription(Odometry, '/odometry/filtered', lambda m: S.update(yaw=yaw_of(m.pose.pose.orientation), t=time.time()), 10),
+                       n.create_subscription(Imu, '/imu/data', lambda m: S.update(gz=m.angular_velocity.z), qos_profile_sensor_data)]
+
+        def spin(t):
+            e = time.time() + t
+            while time.time() < e:
+                rclpy.spin_once(n, timeout_sec=max(0.0, e - time.time()))
+        near = lambda: float(np.hypot(*P.scan_points(got['scan']).T).min(initial=9.0))
+        got.update(turner=TurnToAngle(pub, spin, lambda: S['yaw'], lambda: S['gz']), spin=spin, near=near, S=S)
+        got['turner'].abort = lambda: near() < LOOK_STOP or time.time() - S['t'] > 0.5
+    end = time.time() + 5
+    while time.time() < end and not ('yaw' in got['S'] and 'gz' in got['S']):
+        got['spin'](0.1)
+    got['spin'](0.3)
+    if not ('yaw' in got['S'] and 'gz' in got['S']):
+        return '방향 센서가 안 들어옴'
+    if got['near']() < LOOK_CLEAR:
+        return f"가장 가까운 물체 {got['near']():.2f} m — 돌 자리가 없음"
+    print('둘러보기: 왼쪽으로 90°', flush=True)
+    try:
+        r = got['turner'].turn_by(LOOK_TURN)
+    finally:
+        got['turner'].stop()
+    got['spin'](0.5)
+    return '' if r['ok'] else r['msg']
+
+
 def live(a):
     import rclpy
     from rclpy.time import Time
@@ -293,16 +337,31 @@ def live(a):
             return
     else:
         print('믿는 자리 없음(주행 스택이 꺼져 있음) — 다시 찾기만 한다')
-    cam = None
-    if not a.no_camera:
-        cam = camera_places()
-        print('카메라 자리 후보:', [(round(x, 2), round(y, 2), round(math.degrees(th)), round(sim, 2)) for th, sim, x, y in cam] if cam else '없음')
-    r = recover(F, pts, cam, P.Recent(F).field())
-    for k in r['cands']:
-        print(f"  후보 ({k['pose'][0]:+.2f}, {k['pose'][1]:+.2f}, {math.degrees(k['pose'][2]):+.0f}°) 점수 {k['score']:.2f} 벽 위 {k['ratio'] * 100:.0f}%")
+    R = P.Recent(F); G = R.field(); r = None
+    for k in range(4 if a.look else 1):
+        if k:
+            why = _look_turn(n, got)
+            if why:
+                print('둘러보기 멈춤 —', why); break
+            got.pop('scan', None); end = time.time() + 5
+            while time.time() < end and 'scan' not in got:
+                rclpy.spin_once(n, timeout_sec=0.1)
+            if 'scan' not in got:
+                print('라이다가 안 들어옴'); return
+            pts = P.scan_points(got['scan'])
+        cam = None
+        if not a.no_camera:
+            cam = camera_places()
+            print('카메라 자리 후보:', [(round(x, 2), round(y, 2), round(math.degrees(th)), round(sim, 2)) for th, sim, x, y in cam] if cam else '없음')
+        r = recover(F, pts, cam, G)
+        for q in r['cands']:
+            print(f"  후보 ({q['pose'][0]:+.2f}, {q['pose'][1]:+.2f}, {math.degrees(_wrap(q['pose'][2])):+.0f}°) 점수 {q['score']:.2f} 벽 위 {q['ratio'] * 100:.0f}%")
+        if r['pose'] is not None:
+            break
+        print('자리 모름 —', r['why'], flush=True)
     if r['pose'] is None:
-        print('자리 모름 —', r['why']); return
-    x, y, th = r['pose']; print(f"찾은 자리 ({x:+.2f}, {y:+.2f}, {math.degrees(th):+.0f}°) — {r['how']}: {r['why']}")
+        return
+    x, y, th = r['pose']; print(f"찾은 자리 ({x:+.2f}, {y:+.2f}, {math.degrees(_wrap(th)):+.0f}°) — {r['how']}: {r['why']}")
     if a.apply and bel is not None:
         import subprocess
         subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'relocate.py'), '--set', f'{x},{y},{math.degrees(th)}'], check=False)
@@ -325,7 +384,7 @@ def camera_places(timeout=5.0):
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--map', default='~/maps/home_20261122_explore12')
     ap.add_argument('--replay', action='store_true'); ap.add_argument('--bags', action='store_true'); ap.add_argument('--live', action='store_true'); ap.add_argument('--apply', action='store_true')
-    ap.add_argument('--no-camera', action='store_true'); ap.add_argument('--vpr', default=SP_DEFAULT); ap.add_argument('--n', type=int, default=150)
+    ap.add_argument('--no-camera', action='store_true'); ap.add_argument('--look', action='store_true', help='모르면 제자리에서 90°씩 돌아보며 다시 묻는다(로봇이 돈다, 주행 스택이 꺼져 있을 때만)'); ap.add_argument('--vpr', default=SP_DEFAULT); ap.add_argument('--n', type=int, default=150)
     a = ap.parse_args()
     if a.bags:
         bag_replay(a)
