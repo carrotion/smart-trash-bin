@@ -11,8 +11,8 @@
      ENTER_N번 잇달아 "안 맞음"이면 의심, EXIT_N번 잇달아 맞으면 풀림. 한 번 튀는 것(사람이 지나감)으로 흔들리지 않게.
   2. 기억 막기 — 의심하는 동안 본 것은 기억(물건 구역)에 넣지 않는다. object_zones가 doubt_blocks()로 묻는다.
   3. 다시 찾기 — 라이다로 지도 전체를 찾는다(pose_check.seek). 1등이 벽 위 RELOC_RATIO 이상이고 2등과 충분히 다르면(AMBIG) 그 자리.
-     닮은 자리가 여럿이면 카메라 장소 알아보기의 **방향**으로 후보를 고른다(거리는 안 믿는다): 방향이 YAW_TOL 안에 드는 후보가
-     하나뿐이고 그 후보가 벽 위 CAM_RATIO 이상일 때만. 그 밖에는 "자리 모름" — 틀린 자리로 옮기는 것보다 모른다고 하는 게 낫다.
+     카메라 장소 알아보기가 아는 곳이면 먼저 그 둘레 1.2 m에서만 라이다를 맞추고, 0.5 m 안에서 맞으면 그 자리(12-27).
+     그 밖에는 "자리 모름" — 틀린 자리로 옮기는 것보다 모른다고 하는 게 낫다.
   4. 언어 모델은 쓰지 않는다. 위치는 계산이다.
 
     python3 tools/pose_doubt.py --replay          # 12-19 기록으로 시험(헛의심·옮김 잡기·다시 찾기, 라이다만 vs 라이다+카메라)
@@ -30,7 +30,7 @@ ENTER_N, EXIT_N = 2, 2
 RELOC_RATIO = 0.80      # 라이다만으로 옮길 때 찾은 자리의 벽 위 비율(출발 기준과 같다)
 AMBIG = 0.85            # 2등 점수가 1등의 이 비율을 넘으면 닮은 자리가 또 있다(pose_check.SEEK_AMBIG와 같다)
 YAW_TOL = math.radians(25)   # 카메라가 말한 방향과 후보 방향 차이(12-22 실측 방향 오차 10° 안팎의 2.5배)
-CAM_RATIO = 0.70        # 카메라로 고른 후보도 이만큼은 지도와 맞아야 한다
+CAM_MOVE, CAM_FAR = 0.5, 1.5   # m. 카메라가 말한 자리에서 라이다가 이보다 벗어나면 안 믿는다 / 라이다만으로 찾은 자리가 이보다 멀면 서로 다른 곳(12-27, 7.7절)
 CAM_MIN_SIM = 0.35      # 카메라 장소 답의 1등 닮음이 이보다 낮으면 카메라는 "모른다"로 본다. 12-22 측정: 맞을 때 중앙 0.48,
                         #   틀릴 때 최대 0.30(docs 7.1). 이 문턱이 없던 첫 시험에서 카메라가 0.07~0.19로 고른 4번이 모두 틀린 자리였다
 KNOWN_FRAC_MIN = 0.70   # 스캔 점 중 지도의 아는 칸에 떨어진 비율이 이보다 낮으면 "지도에 없는 곳을 보고 있다" = 의심.
@@ -101,26 +101,27 @@ def _wrap(a):
     return (a + math.pi) % (2 * math.pi) - math.pi
 
 
-def recover(F, pts, cam=None):
-    """지도 전체에서 자리를 다시 찾는다 → dict(pose=(x,y,yaw) 또는 None, how='lidar'|'camera'|'unknown', why, cands)."""
+def recover(F, pts, cam=None, G=None):
+    """지도 전체에서 자리를 다시 찾는다 → dict(pose=(x,y,yaw) 또는 None, how='lidar'|'camera'|'unknown', why, cands).
+    cam: camera_places()의 [(방향, 닮음, x, y)] 닮은 순. G: 최근 본 모습을 얹은 지도(없으면 F).
+    1) 카메라가 아는 곳이면 그 둘레에서만 라이다를 맞춘다. 라이다가 CAM_MOVE 넘게 벗어나면 안 믿는다(곧은 복도에서는 길이 방향으로 1 m 넘게 미끄러진다).
+    2) 아니면 라이다만으로 찾되, 카메라가 전혀 다른 곳이라고 하면 모른다고 한다. (docs/perception_memory_design.md 7.7)"""
+    G = F if G is None else G; top = max(cam, key=lambda c: c[1]) if cam else None; seen = top is not None and top[1] >= CAM_MIN_SIM; why = '카메라 없음' if top is None else f'카메라도 모름(닮음 {top[1]:.2f} < {CAM_MIN_SIM})'
+    if seen:
+        s, x, y, th = P.local_best(G, (top[2], top[3], top[0]), pts); r = P.check(G, (x, y, th), pts)['ratio'] or 0.0; d = math.hypot(x - top[2], y - top[3])
+        if r >= RELOC_RATIO and d <= CAM_MOVE:
+            return dict(pose=(x, y, th), how='camera', why=f'카메라가 말한 자리에서 {d:.2f} m, 벽 위 {r * 100:.0f}%', cands=[dict(score=s, pose=(x, y, th), ratio=r)])
+        why = f'카메라가 말한 자리 둘레에서 벽 위 {r * 100:.0f}%, {d:.2f} m 벗어남'
     c = P.seek(F, pts, keep=3)
     if not c:
         return dict(pose=None, how='unknown', why='후보 없음', cands=[])
     cands = [dict(score=s, pose=(x, y, th), ratio=P.check(F, (x, y, th), pts)['ratio'] or 0.0) for s, x, y, th in c]
-    b = cands[0]; amb = cands[1]['score'] / b['score'] if len(cands) > 1 and b['score'] > 0 else 0.0
-    if b['ratio'] >= RELOC_RATIO and amb <= AMBIG:
-        return dict(pose=b['pose'], how='lidar', why=f"1등 벽 위 {b['ratio']*100:.0f}%, 2등 {amb*100:.0f}%", cands=cands)
-    cam_yaws = [y for y, sim in (cam or []) if sim >= CAM_MIN_SIM]
-    if cam and not cam_yaws:
-        why = f"카메라도 모름(닮음 {max(s for _, s in cam):.2f} < {CAM_MIN_SIM})"
-    elif cam_yaws:
-        fit = [k for k in cands if k['ratio'] >= CAM_RATIO and any(abs(_wrap(k['pose'][2] - y)) <= YAW_TOL for y in cam_yaws)]
-        if len(fit) == 1:
-            return dict(pose=fit[0]['pose'], how='camera', why=f"카메라 방향과 맞는 후보 하나(벽 위 {fit[0]['ratio']*100:.0f}%)", cands=cands)
-        why = '카메라 방향과 맞는 후보 없음' if not fit else f'카메라 방향과 맞는 후보 {len(fit)}개'
-    if not cam:
-        why = '카메라 없음'
-    return dict(pose=None, how='unknown', why=f"닮은 자리 여럿(1등 벽 위 {b['ratio']*100:.0f}%, 2등 {amb*100:.0f}%), {why}", cands=cands)
+    b = cands[0]; amb = cands[1]['score'] / b['score'] if len(cands) > 1 and b['score'] > 0 else 0.0; p = b['pose']; two = f"1등 벽 위 {b['ratio'] * 100:.0f}%, 2등 {amb * 100:.0f}%"
+    if b['ratio'] < RELOC_RATIO or amb > AMBIG:
+        return dict(pose=None, how='unknown', why=f'닮은 자리 여럿({two}), {why}', cands=cands)
+    if seen and (math.hypot(p[0] - top[2], p[1] - top[3]) > CAM_FAR or abs(_wrap(p[2] - top[0])) > YAW_TOL):
+        return dict(pose=None, how='unknown', why=f'라이다({two})와 카메라가 다른 곳을 말함', cands=cands)
+    return dict(pose=p, how='lidar', why=two, cands=cands)
 
 
 # ---------------- 기록으로 시험 ----------------
@@ -164,7 +165,7 @@ def replay(a):
             continue
         res['detect'] += 1
         mem = tour != j['tour']; sims = V[mem] @ V[k]; top = np.argsort(sims)[::-1][:3]
-        cam = [(math.radians(sel[np.nonzero(mem)[0][t]]['yaw_deg']), float(sims[t])) for t in top]
+        m = [sel[np.nonzero(mem)[0][t]] for t in top]; cam = [(math.radians(d['yaw_deg']), float(sims[t]), d['x'], d['y']) for d, t in zip(m, top)]
         for key, cy in (('lidar', None), ('both', cam)):
             r = recover(F, pts, cy)
             if r['pose'] is None:
@@ -174,7 +175,7 @@ def replay(a):
                 res[key][0 if same else 1] += 1
     n, dt = res['n'], res['detect']
     print(f'[옮김] {n}번: 의심으로 잡음 {dt}({dt / n * 100:.0f}%)')
-    for key, nm in (('lidar', '라이다만'), ('both', '라이다+카메라 방향')):
+    for key, nm in (('lidar', '라이다만'), ('both', '라이다+카메라')):
         g, b, u = res[key]
         print(f'  다시 찾기 {nm}: 맞게 옮김 {g}, **틀리게 옮김 {b}**, 모름 {u}  (잡은 {dt}번 중)')
 
@@ -294,9 +295,9 @@ def live(a):
         print('믿는 자리 없음(주행 스택이 꺼져 있음) — 다시 찾기만 한다')
     cam = None
     if not a.no_camera:
-        cam = camera_yaws()
-        print('카메라 방향 후보:', [(round(math.degrees(y)), round(sim, 2)) for y, sim in cam] if cam else '없음')
-    r = recover(F, pts, cam)
+        cam = camera_places()
+        print('카메라 자리 후보:', [(round(x, 2), round(y, 2), round(math.degrees(th)), round(sim, 2)) for th, sim, x, y in cam] if cam else '없음')
+    r = recover(F, pts, cam, P.Recent(F).field())
     for k in r['cands']:
         print(f"  후보 ({k['pose'][0]:+.2f}, {k['pose'][1]:+.2f}, {math.degrees(k['pose'][2]):+.0f}°) 점수 {k['score']:.2f} 벽 위 {k['ratio'] * 100:.0f}%")
     if r['pose'] is None:
@@ -307,8 +308,8 @@ def live(a):
         subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'relocate.py'), '--set', f'{x},{y},{math.degrees(th)}'], check=False)
 
 
-def camera_yaws(timeout=5.0):
-    """서버 장소 알아보기(MegaLoc)의 1~3등 기억 사진 [(방향 라디안, 닮음)]. 카메라는 이 한 장만 깨운다. 실패하면 None."""
+def camera_places(timeout=5.0):
+    """서버 장소 알아보기(MegaLoc)의 1~3등 기억 사진 [(방향 라디안, 닮음, x, y)]. 카메라는 이 한 장만 깨운다. 실패하면 None."""
     import base64, urllib.request
     import object_zones as O
     try:
@@ -316,7 +317,7 @@ def camera_yaws(timeout=5.0):
         rq = urllib.request.Request(U + '/v1/robots/trashbin/infer', data=json.dumps(dict(kind='place', jpeg=base64.b64encode(jpg).decode(), budget_ms=int(timeout * 1000))).encode(),
                                     headers={'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json'})
         top = json.loads(urllib.request.urlopen(rq, timeout=timeout).read()).get('top') or []
-        return [(math.radians(t['yaw']), float(t.get('score', 0))) for t in top[:3]] or None
+        return [(math.radians(t['yaw']), float(t.get('score', 0)), float(t['x']), float(t['y'])) for t in top[:3]] or None
     except Exception as e:
         print('카메라 장소 알아보기 실패:', e); return None
 

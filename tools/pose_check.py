@@ -228,7 +228,8 @@ class Recent:
     def __init__(self, F, root='~/ar_scan'):
         self.F, self.root, self.t, self.G = F, os.path.expanduser(root), -1e9, None
 
-    def ask(self, pose, pts):
+    def field(self):
+        """최근 본 모습을 얹은 지도(기록이 없으면 None)."""
         import glob
         if time.monotonic() - self.t > self.RELOAD:
             self.t = time.monotonic(); fs = [f for f in glob.glob(os.path.join(self.root, 'tour_*', 'frames.jsonl')) if time.time() - os.path.getmtime(f) < RECENT_H * 3600]
@@ -236,7 +237,10 @@ class Recent:
                 P3 = recent_points(self.F, [os.path.dirname(f) for f in fs]); self.G = with_recent(self.F, P3) if len(P3) else None
             except (OSError, ValueError, KeyError) as e:
                 self.G = None; print('최근 본 모습을 못 읽음:', e, flush=True)
-        return judge_recent(self.G, pose, pts) if self.G is not None and len(pts) else (False, '')
+        return self.G
+
+    def ask(self, pose, pts):
+        G = self.field(); return judge_recent(G, pose, pts) if G is not None and len(pts) else (False, '')
 
 
 def judge(F, pose, pts):
