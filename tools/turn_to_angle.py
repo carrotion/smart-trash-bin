@@ -48,6 +48,8 @@ class TurnToAngle:
     # ⚠️⚠️ 09-27 20:20 정정: "낮추면 오히려 튐 증가"는 시계방향(우회전)에 맞지 않았다. 시계방향 160° × 5, 케이블 정리 뒤:
     #   w_max 0.8 → 최대 1.03~1.46 rad/s(1.2 초과 2/5), 0.6 → 0.79~0.89(0/5). 시계방향 회전표가 0.44→0.71로 건너뛰는
     #   경계(미끄럼 상태로 넘어감) 바로 위가 0.8이라 넘어가면 1.0~1.4로 튄다. 반시계는 0.8에서 0.86~1.07이라 그대로
+    abort = None      # 함수를 주면 움직이는 내내 묻고, True면 바로 멈춘다(12-27: 취소해도 하던 직진 8초를 끝까지 갔다)
+
     def __init__(self, pub, spin, get_yaw, get_gyro, kp=3.0, w_min=0.25, w_max=0.8, w_max_cw=0.6,
                  coast_s=0.20, tol_deg=2.0, max_fix=2, settle_gyro=0.03, settle_s=0.2, accel=0.5):
         self.pub, self.spin, self.get_yaw, self.get_gyro = pub, spin, get_yaw, get_gyro
@@ -95,6 +97,8 @@ class TurnToAngle:
         → 누적 회전량으로 남은 각을 센다(180° 이상도 요청 방향대로)."""
         t0 = time.time(); moved = 0.0; y_prev = self.get_yaw(); turned = 0.0
         while True:
+            if self.abort is not None and self.abort():
+                self.stop(); return False, '취소', turned
             rem = remaining - turned
             g = self.get_gyro()
             if abs(rem) < max(abs(g) * self.coast_s, math.radians(0.3)):

@@ -199,6 +199,7 @@ class StepNavigator:
         self.turner = TurnToAngle(self.pub, self.spin, lambda: self.S['pose'][2], lambda: self.S['gz'])
         self.driver = DriveDistance(self.pub, self.spin, lambda: self.S['pose'], lambda: self.S['v'], clear_fn=self._clear_now,
                                     v_max=self.drive_v_tight, coast_s=self.drive_coast_tight)
+        self.turner.abort = self.driver.abort = lambda: self.cancel     # 취소는 하던 움직임 도중에도 바로 먹는다
         self.log = []
 
     def _on_odom(self, m):

@@ -20,6 +20,8 @@ from geometry_msgs.msg import Twist
 class DriveDistance:
     """get_pose(): (x, y, yaw) EKF, get_speed(): 현재 선속도(m/s, EKF), spin(t), clear_fn(sign)->bool(가는 쪽이 비었나)."""
 
+    abort = None      # 함수를 주면 움직이는 내내 묻고, True면 바로 멈춘다(12-27: 취소해도 하던 직진 8초를 끝까지 갔다)
+
     def __init__(self, pub, spin, get_pose, get_speed, clear_fn=None, v_max=0.15, v_min=0.06, accel=0.3,
                  kp=1.5, coast_s=0.17, tol_m=0.02, max_fix=1, settle_speed=0.01, settle_s=0.3,
                  head_kp=3.0, head_w_max=0.2):
@@ -64,6 +66,8 @@ class DriveDistance:
         """출발 자세 start 기준 target(m, 부호=방향) 지점까지. (ok, msg)"""
         t0 = time.time(); sgn = 1.0 if target > 0 else -1.0; last_prog = None; t_prog = t0; t_block = None
         while True:
+            if self.abort is not None and self.abort():
+                self.stop(); return False, '취소'
             along, _ = self._progress(start)
             rem = target - along
             v_now = abs(self.get_speed())

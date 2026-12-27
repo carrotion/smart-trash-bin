@@ -220,6 +220,21 @@ def main():
         check('취소 요청 → 움직이지 않고 끝', not r['ok'] and r['msg'] == '취소' and not [x for x in nav.log if x['kind'] == 'drive'],
               f'{r["msg"]}, 직진 {len([x for x in nav.log if x["kind"] == "drive"])}회')
         builtins.print = lambda *a, **k: None
+        # 5b. 움직이는 도중의 취소(12-27: 취소해도 직진 8초를 끝까지 감) — 진짜 직진·회전 코드로, 0.8초 뒤 취소하면 0.5초 안에 정지 명령
+        import time
+        from drive_distance import DriveDistance
+        from turn_to_angle import TurnToAngle
+        for nm in ('직진', '회전'):
+            Q = dict(x=0.0, th=0.0, v=0.0, w=0.0); t0 = time.time(); sent = []
+            pub = types.SimpleNamespace(publish=lambda c: (Q.update(v=c.linear.x, w=c.angular.z), sent.append((time.time() - t0, c.linear.x, c.angular.z))))
+            def step(t):
+                time.sleep(t); Q['x'] += Q['v'] * t; Q['th'] += Q['w'] * t
+            m = DriveDistance(pub, step, lambda: (Q['x'], 0.0, 0.0), lambda: Q['v'], clear_fn=lambda s: True) if nm == '직진' else TurnToAngle(pub, step, lambda: Q['th'], lambda: Q['w'])
+            m.abort = lambda: time.time() - t0 > 0.8
+            r = m.drive_by(2.0) if nm == '직진' else m.turn_by(3.0)
+            last = max([t for t, v, w in sent if v or w] or [9.0]); builtins.print = quiet
+            check(f'{nm} 도중 취소 → 바로 정지', not r['ok'] and r['msg'] == '취소' and 0.5 < last < 1.3 and not (sent[-1][1] or sent[-1][2]), f'마지막 움직임 명령 {last:.2f}초(취소 0.80초), {r["msg"]}')
+            builtins.print = lambda *a, **k: None
         # 11. 금지 구역(10-10, tools/keepout.py) — 구역 선은 가상의 벽: 실제 장애물이 하나도 없는 빈 곳에서 선만으로 멈춰야 한다
         import keepout
         box = lambda x0, y0, x1, y1, name='': dict(id=1, name=name, poly=[[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
