@@ -51,6 +51,7 @@ VIEW_OFF_BACK = VIEW_OFF + [('B', 180.0)]     # 4번째: 벽 반대쪽(180°) �
 PERSON_WAIT_S = 20.0          # 사람이 화면에 보이면 이만큼 기다렸다가, 계속 보이면 그 컷만 건너뜀
 PERSON_POLL_S = 2.0
 PERSON_WEAK = 0.30            # 이보다 약하고 움직이지 않으면 물건으로 보고 찍되, 행에 person_doubt를 남긴다(사람이 나중에 확인)
+MISS_MAX = 3                  # 이만큼 잇달아 못 가면 멈춘다(한두 자리는 건너뛰고 계속)
 PERSON_CONF = 0.12            # 로컬 YOLOX-nano 사람 문턱(작게 보이는 사람도 포함하려고 낮춤)
 
 # 안방 촬영 계획(2026-12-25, 저장 지도+현재 라이다 클리어런스 ≥0.25 m 로 고른 자리).
@@ -423,6 +424,7 @@ def main():
             return None if not up else dict(ok=base_ok + up.ok, fail=up.fail, dropped=base_drop + up.dropped,
                                              last_err=up.last_err, failed=list(up.failed))
 
+        unreached = []; miss = 0
         try:
             for wall, rname, pts, note in ROWS:
                 for k, (p, q) in enumerate(pts, 1):
@@ -458,7 +460,10 @@ def main():
                                 break
                             time.sleep(0.5)
                         if not ok:
-                            ok_spot = False; stop_reason = f'{spot} {vname} 목표 실패 — 주행기 도착 실패'; break
+                            ok_spot = False
+                            if goer.gone: stop_reason = '멈춤 명령(목표 도구 종료)'
+                            else: unreached.append(spot)
+                            break
                         # 한 번 더 보낸 경우(자세 오차)도 goer.gone은 아님
                         fr = None; person_skipped = False
                         for cap_try in range(2):
@@ -481,8 +486,15 @@ def main():
                         time.sleep(FRAME_DELAY_S)
                         if goer.gone:
                             ok_spot = False; stop_reason = '멈춤 명령(목표 도구 종료)'; break
+                    if not ok_spot and not stop_reason:      # 못 간 자리 하나 때문에 나머지를 버리지 않는다. 잇달아 못 가면 갇혔거나 자세가 틀린 것
+                        miss += 1
+                        print(f'  ⚠ {spot} 못 감 — 건너뜀(이어 하기에서 다시 시도)', flush=True)
+                        if miss >= MISS_MAX:
+                            stop_reason = f'{miss}자리 잇달아 도착 실패({", ".join(unreached[-miss:])})'; break
+                        continue
                     if not ok_spot:
                         break
+                    miss = 0
                     res.append(dict(spot=spot, wall=wall, row=rname, p=p, q=q, x=round(x, 3), y=round(y, 3), views=views,
                                     secs=round(time.time() - t_spot, 1), goals=err_goals))
                     if spot not in done:
@@ -506,7 +518,7 @@ def main():
             done_plan = len({s_['spot'] for s_ in spots} & done)
             complete = done_plan >= len(spots)
             if not complete and not stop_reason:
-                stop_reason = '중단(SIGTERM/미완료)'
+                stop_reason = f'못 간 자리 {len(unreached)}곳: {", ".join(unreached)}' if unreached and done_plan + len(unreached) >= len(spots) else '중단(SIGTERM/미완료)'
             tour.update(done_spots=sorted(done), spots_done_total=len(done), spots_planned_this_plan=len(spots), frames=cap.seq if cap else tour.get('frames', 0),
                         upload=snap_upload(), status='done' if complete else 'stopped',
                         stop_reason=stop_reason, finished=time.strftime('%Y-%m-%d %H:%M:%S'),
