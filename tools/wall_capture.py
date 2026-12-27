@@ -48,9 +48,11 @@ WALL_YAW_H = {'E': 0.0, 'N': 90.0, 'W': 180.0, 'S': -90.0, 'C': 180.0, 'D': 0.0}
 # 뷰 순서: 왼쪽 30° → 정면 → 오른쪽 30° (요청 순서)
 VIEW_OFF = [('L', 30.0), ('C', 0.0), ('R', -30.0)]
 VIEW_OFF_BACK = VIEW_OFF + [('B', 180.0)]     # 4번째: 벽 반대쪽(180°) — 거실 재촬영(12-26)에서 300장 안팎·반대 벽 시점 늘리기
-PERSON_WAIT_S = 20.0          # 사람이 화면에 보이면 이만큼 기다렸다가, 계속 보이면 그 컷만 건너뜀
+PERSON_WAIT_S = 10.0          # 사람이 화면에 보이면 이만큼 기다렸다가, 계속 보이면 그 컷만 건너뜀
 PERSON_POLL_S = 2.0
 PERSON_WEAK = 0.30            # 이보다 약하고 움직이지 않으면 물건으로 보고 찍되, 행에 person_doubt를 남긴다(사람이 나중에 확인)
+CLEARED = {}                  # --cleared: {'S2-01B': [(x, y)…]} 사진을 눈으로 보고 물건으로 확인한 자리(화소). 그 둘레만 사람 검출에서 뺀다
+CLEARED_PX = 90               # 12-27: 옷걸이에 걸린 셔츠가 0.56 — 점수로는 소파의 사람(0.44~0.57)과 못 가른다
 MISS_MAX = 3                  # 이만큼 잇달아 못 가면 멈춘다(한두 자리는 건너뛰고 계속)
 PERSON_CONF = 0.12            # 로컬 YOLOX-nano 사람 문턱(작게 보이는 사람도 포함하려고 낮춤)
 
@@ -222,6 +224,7 @@ class Capturer:
         self.log = open(self.jsonl, 'a')
         self.fail = 0
         self._person_det = None
+        self.redo = {}                               # {'S2-02L': 1} 다시 찍을 컷 → 원래 번호(서버는 같은 session+seq를 새 것으로 바꾼다)
 
     def persons_in_jpg(self, jpg):
         """사람으로 보이는 것들 [(점수, 가운데 x, 가운데 y)] (원본 화소)."""
@@ -267,14 +270,17 @@ class Capturer:
                     jpg = None; time.sleep(0.3); continue
             except Exception:
                 jpg = None; time.sleep(0.3); continue
-            seen = self.persons_in_jpg(jpg); looks = looks + [seen] if seen else []
+            seen = self.persons_in_jpg(jpg); ok_pts = CLEARED.get(meta['spot'] + meta['view'], ())
+            seen = [p for p in seen if not any(math.hypot(p[1] - x, p[2] - y) <= CLEARED_PX for x, y in ok_pts)]; looks = looks + [seen] if seen else []
             if seen and not (time.time() - (person_since or time.time()) > PERSON_WAIT_S / 2 and self.still_weak(looks)):
                 if person_since is None:
                     person_since = time.time()
                     print('   사람이 화면에 보여 기다리는 중… (최대 %d초)' % int(PERSON_WAIT_S), flush=True)
-                if time.time() - person_since > PERSON_WAIT_S:
-                    raise PersonInFrame('사람이 화면에 계속 보임')
-                jpg = None; time.sleep(PERSON_POLL_S); continue
+                if time.time() - person_since <= PERSON_WAIT_S:
+                    jpg = None; time.sleep(PERSON_POLL_S); continue
+                if max(p[0] for l in looks for p in l) >= PERSON_WEAK:
+                    raise PersonInFrame(f'사람이 화면에 계속 보임 {sorted({p for l in looks for p in l if p[0] >= PERSON_WEAK}, reverse=True)[:6]}')
+                # 끝까지 기다려도 약하기만 하면 찍고 표시한다. 12-27: 건조대의 빨래가 0.13~0.21로 볼 때마다 다른 자리에 걸렸다(소파의 진짜 사람은 0.44~0.57)
             person_since = None
             p2 = self.state.pose(); mov = self.state.moving()
             if p2 is None or mov or (p2.get('age_ms') or 9999) > 1000:
@@ -292,7 +298,7 @@ class Capturer:
             time.sleep(0.15)
         if not scan:
             raise RuntimeError('scan 비어 있음')
-        seq = self.seq
+        seq = self.redo.pop(meta['spot'] + meta['view'], self.seq)
         path = os.path.join(self.frames_dir, f'{seq:06d}.jpg')
         with open(path + '.tmp', 'wb') as f:
             f.write(jpg)
@@ -302,12 +308,12 @@ class Capturer:
                    view=meta['view'], target_yaw_deg=round(world_yaw(target_yaw_house), 1),
                    goal_x=meta['x'], goal_y=meta['y'], jpeg_bytes=len(jpg))
         if seen:
-            row['person_doubt'] = seen; print(f'   사람인지 확인할 것: {seen} — 약하고 움직이지 않아 찍음', flush=True)
+            row['person_doubt'] = seen; print(f'   사람인지 확인할 것: {seen} — 약해서 찍음', flush=True)
         self.log.write(json.dumps(row, ensure_ascii=False) + '\n'); self.log.flush()
         os.fsync(self.log.fileno())
         if self.up:
             self.up.put(seq, t0, p2, False, PLACE, jpg, scan)
-        self.rows.append(row); self.seq += 1
+        self.rows.append(row); self.seq = max(self.seq, seq + 1)
         return row
 
 
@@ -316,6 +322,19 @@ def save_tour(out, tour):
     with open(tj + '.tmp', 'w') as f:
         json.dump(tour, f, ensure_ascii=False, indent=1)
     os.replace(tj + '.tmp', tj)
+
+
+def drop_rows(out, keys):
+    """다시 찍을 컷의 줄을 frames.jsonl에서 뺀다(원본은 .bak_<시각>). 돌려주는 값: {'자리뷰': 번호}. 사진 파일은 새로 찍을 때 덮어쓴다."""
+    f = os.path.join(out, 'frames.jsonl'); L = open(f).read().splitlines(); keep = []; got = {}
+    for ln in L:
+        r = json.loads(ln); k = r['spot'] + r['view']
+        if k in keys: got[k] = r['i']
+        else: keep.append(ln)
+    os.replace(f, f + '.bak_' + time.strftime('%H%M%S'))
+    with open(f + '.tmp', 'w') as g: g.write(''.join(x + '\n' for x in keep))
+    os.replace(f + '.tmp', f)
+    return got
 
 
 def load_done(out):
@@ -334,11 +353,17 @@ def main():
     ap.add_argument('--session', help='이어 하기: ~/ar_scan/<세션 이름>')
     ap.add_argument('--resend-only', action='store_true', help='주행 없이 그 세션의 못 올린 장만 다시 올림')
     ap.add_argument('--no-upload', action='store_true')
+    ap.add_argument('--only', nargs='*', default=[], metavar='자리', help='이 자리만 간다, 예: E1-08')
+    ap.add_argument('--retake', nargs='*', default=[], metavar='자리뷰', help='이미 찍은 컷을 같은 번호로 다시 찍는다(이어 하기에서만), 예: S2-02L')
+    ap.add_argument('--cleared', nargs='*', default=[], metavar='자리뷰:x,y',
+                    help='눈으로 보고 사람이 아니라고 확인한 곳, 예: S2-01B:335,285 (그 둘레 %d화소만 사람 검출에서 뺌)' % CLEARED_PX)
     ap.add_argument('--plan', choices=sorted(PLANS), default='bedroom',
                     help='촬영 계획: bedroom(안방, 기본), living(거실), corridor(복도)')
     a = ap.parse_args()
     global PLACE, ROWS
     PLACE = PLANS[a.plan]['place']; ROWS = PLANS[a.plan]['rows']
+    for c in a.cleared:
+        k, xy = c.split(':'); CLEARED.setdefault(k, []).append(tuple(int(v) for v in xy.split(',')))
     PLAN_VIEWS = PLANS[a.plan].get('views', VIEW_OFF)
     spots = plan_spots()
 
@@ -395,7 +420,9 @@ def main():
         if tier not in (None, 'ok', 'warn1') or (v is not None and v < MIN_START_V):
             print(f'❌ 배터리 여유 없음({v} V, {tier}) — 시작하지 않음'); return 3
 
+        redo = drop_rows(out, set(a.retake)) if resume and a.retake else {}
         done, old = load_done(out)
+        done -= {k[:-1] for k in redo}
         shot = {(r.get('spot'), r.get('view')) for r in map(json.loads, open(os.path.join(out, 'frames.jsonl')))} if resume else set()
         done -= {r['spot'] for r in (old or {}).get('results', []) for v in r['views'] if v.get('skipped') == 'person' and (r['spot'], v['view']) not in shot}   # 사람 때문에 건너뛴 컷은 이어 하기에서 다시 찍는다
         tour = old or dict(session=session, kind=f'방 하나 3DGS 촬영({PLACE})', plan_name=a.plan, place=PLACE, created=time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -413,7 +440,8 @@ def main():
         if not a.no_upload:
             up = Uploader(session); up.start()
         mlog = open(os.path.join(out, 'missions.log'), 'ab'); goer = Goer(mlog)
-        cap = Capturer(state, out, up, session)
+        cap = Capturer(state, out, up, session); cap.redo = redo
+        cap.seq = max(cap.seq, 1 + max(redo.values(), default=-1))
         n_rows_before = len(cap.rows)
         print(f'자리 {len(spots)}개 중 {len(done)}개 이미 완료 — 남은 자리부터', flush=True)
 
@@ -429,7 +457,7 @@ def main():
             for wall, rname, pts, note in ROWS:
                 for k, (p, q) in enumerate(pts, 1):
                     spot = f'{rname}-{k:02d}'
-                    if spot in done:
+                    if spot in done or (a.only and spot not in a.only):
                         continue
                     v, tier, avg = battery()
                     if tier not in (None, 'ok', 'warn1') or (v is not None and v < MIN_START_V):
@@ -518,7 +546,7 @@ def main():
             done_plan = len({s_['spot'] for s_ in spots} & done)
             complete = done_plan >= len(spots)
             if not complete and not stop_reason:
-                stop_reason = f'못 간 자리 {len(unreached)}곳: {", ".join(unreached)}' if unreached and done_plan + len(unreached) >= len(spots) else '중단(SIGTERM/미완료)'
+                stop_reason = f'못 간 자리 {len(unreached)}곳: {", ".join(unreached)}' if unreached and done_plan + len(unreached) >= len(spots) else '일부 자리만(--only)' if a.only else '중단(SIGTERM/미완료)'
             tour.update(done_spots=sorted(done), spots_done_total=len(done), spots_planned_this_plan=len(spots), frames=cap.seq if cap else tour.get('frames', 0),
                         upload=snap_upload(), status='done' if complete else 'stopped',
                         stop_reason=stop_reason, finished=time.strftime('%Y-%m-%d %H:%M:%S'),
