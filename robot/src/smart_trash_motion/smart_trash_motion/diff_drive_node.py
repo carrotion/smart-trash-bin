@@ -329,6 +329,14 @@ class DiffDriveNode(Node):
         self.declare_parameter('wheel_kp', 0.5)
         self.declare_parameter('wheel_ki', 3.0)          # 1/s
         self.declare_parameter('wheel_i_limit', 0.5)     # m/s 환산 상한
+        # 부드러운 출발 (2027-01-01 추가. docs/motion_foundation.md ①). 0이면 끔 = 예전과 똑같이 동작.
+        # 왜: 시킨 속도보다 48~109% 빠르게 튀어 나갔다. 서 있는 바퀴를 떼는 출력(ff_pwm0)이, 구르기 시작한 것을
+        #   늦게 아는 동안(엔코더 80 ms 간격 + 평균) 계속 나가고, 그동안 적분도 쌓인다. 켜면:
+        #   ① 떼는 출력을 soft_start_ratio배에서 시작해 soft_start_sec 동안 1배까지 올린다(가장 약한 힘에서 떨어지게)
+        #   ② 평균 내지 않은 엔코더 값으로 구름을 알고, 가다가 0.3초 넘게 걸리면 떼는 출력을 온전히 다시 준다
+        #   ③ 올리는 동안은 적분하지 않고(다 올려도 안 구르면 다시 적분 → 걸린 채 있지 않음), 목표를 처음 넘으면 쌓인 적분을 비운다
+        self.declare_parameter('soft_start_sec', 0.0)
+        self.declare_parameter('soft_start_ratio', 0.5)
         self.declare_parameter('velocity_max_pwm', 3500)
         # 뒤 520 무부하 최고 0.63 m/s(스펙 178rpm) — 여유를 두고 자른다
         self.declare_parameter('max_linear_speed', 0.5)
@@ -540,6 +548,10 @@ class DiffDriveNode(Node):
         self._wheel_kp = p('wheel_kp').value
         self._wheel_ki = p('wheel_ki').value
         self._wheel_i_limit = p('wheel_i_limit').value
+        self._soft_start_sec = float(p('soft_start_sec').value)
+        self._soft_start_ratio = float(p('soft_start_ratio').value)
+        self._soft = [None] * 4            # 바퀴별 부드러운 출발 상태 {dir, t, rolling, crossed, still}
+        self._wheel_valid = [True] * 4
         self._velocity_max_pwm = p('velocity_max_pwm').value
         self._max_linear_speed = p('max_linear_speed').value
         self._encoder_stale_sec = p('encoder_stale_sec').value
@@ -915,6 +927,8 @@ class DiffDriveNode(Node):
             'wheel_ki': '_wheel_ki',
             'wheel_i_limit': '_wheel_i_limit',
             'velocity_max_pwm': '_velocity_max_pwm',
+            'soft_start_sec': '_soft_start_sec',
+            'soft_start_ratio': '_soft_start_ratio',
             'max_linear_speed': '_max_linear_speed',
             'yaw_kp': '_yaw_kp',
             'yaw_ki': '_yaw_ki',
@@ -1034,6 +1048,7 @@ class DiffDriveNode(Node):
         바퀴 속도 PI는 쓰지 않는다(저속 스크럽 정지마찰로 붙었다 튐 — 파라미터 주석 참고).
         """
         self._wheel_i = [0.0] * 4
+        self._soft = [None] * 4
         d = 0 if w > 0 else 1                     # 0=좌회전(CCW), 1=우회전(CW)
         base, slope = self._turn_table_lookup(d, abs(w))
         slope = max(slope, self._turn_min_slope)
@@ -1159,6 +1174,7 @@ class DiffDriveNode(Node):
 
     def _reset_velocity_state(self):
         self._ramped_w = 0.0
+        self._soft = [None] * 4
         self._wheel_target = [0.0] * 4
         self._wheel_i = [0.0] * 4
         self._side_reverse_since = {'L': None, 'R': None}
@@ -1190,6 +1206,29 @@ class DiffDriveNode(Node):
                         self._wheel_speed[i] = 0.5 * self._wheel_speed[i] + 0.5 * val
                 self._vel_prev = (list(counts), ts)
         return time.monotonic() - ts < self._encoder_stale_sec
+
+    def _soft_start(self, i, s, dt):
+        """바퀴 i의 부드러운 출발 → (떼는 출력 배율, 구르는 중인가, 적분해도 되나). 파라미터 soft_start_* 주석 참고."""
+        d = 1 if s > 0 else -1
+        st = self._soft[i]
+        if st is None or st['dir'] != d:
+            # 이미 그 방향으로 구르고 있으면(다른 동작에서 이어짐) 출발이 아니다
+            st = self._soft[i] = {'dir': d, 't': 0.0, 'rolling': d * self._wheel_speed[i] > self._ff_moving_threshold, 'crossed': False, 'still': 0.0}
+        st['t'] += dt
+        # 오독 판정된 바퀴는 자기 값 대신 섞은 값(같은 측 값)으로 본다
+        raw = self._wheel_speed_raw[i] if self._wheel_valid[i] else self._wheel_speed[i]
+        if d * raw > 0.005:
+            st['rolling'], st['still'] = True, 0.0
+        elif st['rolling']:
+            st['still'] += dt
+            if st['still'] > 0.3:          # 가다가 걸림(문턱 등) → 떼는 출력을 온전히 다시 준다
+                st['rolling'], st['still'], st['t'] = False, 0.0, self._soft_start_sec
+        if d * self._wheel_speed[i] > abs(s) and not st['crossed']:
+            st['crossed'] = True
+            if self._wheel_i[i] * s > 0:
+                self._wheel_i[i] = 0.0
+        k = min(1.0, st['t'] / self._soft_start_sec)
+        return self._soft_start_ratio + (1.0 - self._soft_start_ratio) * k, st['rolling'], st['rolling'] or k >= 1.0
 
     def _velocity_control(self, v, w, dt, now, gyro_fresh):
         if self._fault:
@@ -1287,6 +1326,7 @@ class DiffDriveNode(Node):
             self._wheel_target[i] = s
             if abs(s) < 1e-4 or not enc_fresh:
                 self._wheel_i[i] = 0.0
+                self._soft[i] = None
                 if abs(s) < 1e-4:
                     continue
             if self._velocity_pi_mode == 'side':
@@ -1294,9 +1334,11 @@ class DiffDriveNode(Node):
             else:
                 meas = self._wheel_speed[i]
             corr = 0.0
+            soft = self._soft_start(i, s, dt) if self._soft_start_sec > 0 and enc_fresh else None
             if enc_fresh:
                 err = s - meas
-                self._wheel_i[i] += err * dt
+                if soft is None or soft[2]:
+                    self._wheel_i[i] += err * dt
                 if self._wheel_ki > 0:
                     lim = self._wheel_i_limit / self._wheel_ki
                     self._wheel_i[i] = max(-lim, min(lim, self._wheel_i[i]))
@@ -1305,6 +1347,8 @@ class DiffDriveNode(Node):
             # 정지마찰 보상: 서 있으면 떼어낼 출력, 목표 방향으로 구르고 있으면 운동마찰 출력
             rolling = s * self._wheel_speed[i] > 0 and abs(self._wheel_speed[i]) > self._ff_moving_threshold
             pwm0 = self._ff_pwm0_kinetic[i] if rolling else self._ff_pwm0[i]
+            if soft is not None:
+                pwm0 = self._ff_pwm0_kinetic[i] if soft[1] else self._ff_pwm0[i] * soft[0]
             out = math.copysign(pwm0 + abs(s) / slope, s) + corr / slope
             if out * s < 0:   # 보정이 방향을 뒤집지는 못하게(정지마찰 근처 떨림 방지)
                 out = 0.0
