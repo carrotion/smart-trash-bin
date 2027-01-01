@@ -1,0 +1,123 @@
+{
+ "criteria": {
+  "err_ekf": 2.0,
+  "err_icp": 3.0,
+  "peak": 1.2,
+  "time_over": 0.0
+ },
+ "args": {
+  "angles": [
+   45.0,
+   90.0
+  ],
+  "w_max": null,
+  "w_max_cw": null,
+  "kp": null,
+  "w_min": null,
+  "coast": null,
+  "settle": null,
+  "accel": null,
+  "tol": null,
+  "max_fix": null,
+  "label": "soft3"
+ },
+ "turner": {
+  "kp": 3.0,
+  "w_min": 0.25,
+  "w_max": 0.8,
+  "w_max_cw": 0.6,
+  "accel": 0.5,
+  "settle": 0.2
+ },
+ "rows": [
+  {
+   "angle": 45.0,
+   "turned_ekf": 45.391162887625015,
+   "turned_icp": 44.7609625615868,
+   "err_ekf": 0.39116288762501483,
+   "err_icp": 0.2390374384131988,
+   "icp_resid_cm": 1.6020374310811887,
+   "peak": 0.9127263804094842,
+   "peak_ratio": 1.1409079755118552,
+   "secs": 2.182488203048706,
+   "time_over": 0.0,
+   "fixes": 0,
+   "ok_turn": true,
+   "main_err": 0.3916739079401725,
+   "pass": {
+    "err_ekf": true,
+    "err_icp": true,
+    "peak": true,
+    "time_over": true
+   },
+   "ok": true
+  },
+  {
+   "angle": -45.0,
+   "turned_ekf": -46.42841363532411,
+   "turned_icp": -46.230331806662605,
+   "err_ekf": 1.4284136353241124,
+   "err_icp": 1.2303318066626048,
+   "icp_resid_cm": 1.809187576692201,
+   "peak": 0.6673866209684798,
+   "peak_ratio": 0.8342332762105997,
+   "secs": 2.7548484802246094,
+   "time_over": 0.0,
+   "fixes": 0,
+   "ok_turn": true,
+   "main_err": -1.4323112248747736,
+   "pass": {
+    "err_ekf": true,
+    "err_icp": true,
+    "peak": true,
+    "time_over": true
+   },
+   "ok": true
+  },
+  {
+   "angle": 90.0,
+   "turned_ekf": 90.62166926094937,
+   "turned_icp": 90.33377754952352,
+   "err_ekf": 0.6216692609493748,
+   "err_icp": 0.3337775495235178,
+   "icp_resid_cm": 2.5626609765626385,
+   "peak": 0.9044916219412127,
+   "peak_ratio": 1.1306145274265158,
+   "secs": 3.1492106914520264,
+   "time_over": 0.0,
+   "fixes": 0,
+   "ok_turn": true,
+   "main_err": 0.6249116644946042,
+   "pass": {
+    "err_ekf": true,
+    "err_icp": true,
+    "peak": true,
+    "time_over": true
+   },
+   "ok": true
+  },
+  {
+   "angle": -90.0,
+   "turned_ekf": -91.41124478494476,
+   "turned_icp": -91.00601133389077,
+   "err_ekf": 1.4112447849447562,
+   "err_icp": 1.0060113338907684,
+   "icp_resid_cm": 2.36821754329864,
+   "peak": 0.7598199655762553,
+   "peak_ratio": 0.9497749569703191,
+   "secs": 4.122728109359741,
+   "time_over": 0.0,
+   "fixes": 0,
+   "ok_turn": true,
+   "main_err": -1.3941402942506944,
+   "pass": {
+    "err_ekf": true,
+    "err_icp": true,
+    "peak": true,
+    "time_over": true
+   },
+   "ok": true
+  }
+ ],
+ "aborted": false
+}

@@ -56,13 +56,14 @@ def node(path, name, **par):
     return nd
 
 
-def drive(nd, plan, fs=0.19, fk=0.3, tau=0.875, stall=None, bad=None, gyro=0.0, dt=0.02):
-    """plan: [(초, v, w)]. 반환: [(t, 속도, 출력)]. stall=(t0, t1): 그 사이 마찰이 커져 걸린다. bad: 엔코더가 0만 읽는 바퀴."""
+def drive(nd, plan, fs=0.19, fk=0.3, tau=0.875, stall=None, bad=None, gyro=0.0, slack=0.0, dt=0.02):
+    """plan: [(초, v, w)]. 반환: [(t, 속도, 출력)]. stall=(t0, t1): 그 사이 마찰이 커져 걸린다. bad: 엔코더가 0만 읽는 바퀴.
+    slack: 톱니 틈·타이어 눌림(m) — 서 있어도 미는 힘만큼 바퀴가 이만큼까지 움찔한다(차체는 안 움직임)."""
     x = [0.0] * 4; vel = 0.0; cnt = [0] * 4; log = []; t = te = 0.0
     for dur, v, w in plan:
         for _ in range(int(dur / dt)):
             if t >= te:
-                cnt = [0 if i == bad else round(x[i] / METERS_PER_COUNT[i]) * ENCODER_SIGN[i] for i in range(4)]; te += 0.08
+                cnt = [0 if i == bad else round((x[i] + slack * max(-1.0, min(1.0, nd.out[i] * SL[i] / fs))) / METERS_PER_COUNT[i]) * ENCODER_SIGN[i] for i in range(4)]; te += 0.08
                 nd._latest_counts, nd._latest_counts_ts = cnt, nd.ck.t
             nd._gyro_z = gyro; nd._velocity_control(v, w, dt, nd.ck.t, True); f = sum(o * s for o, s in zip(nd.out, SL)) / 4
             hard = stall and stall[0] <= t < stall[1]; a, b = (fs, fk) if not hard else (stall[2], stall[2])
@@ -86,7 +87,7 @@ def main():
         A = B = None; same = n = 0
         A = drive(old, plan, gyro=0.02); B = drive(new, plan, gyro=0.02); n = len(A); same = sum(p == q for p, q in zip(A, B))
         chk('꺼 두면 예전 코드와 출력이 같음', same == n == len(B) and any(any(q[2]) for q in A), f'{same}/{n}번')
-    on = dict(_soft_start_sec=0.5, _soft_start_ratio=0.5); k = 0
+    PI = dict(_ff_pwm0_kinetic=[525.0, 562.0, 562.0, 562.0], _wheel_kp=1.5, _wheel_ki=1.5); on = dict(_soft_start_sec=0.5, _soft_start_ratio=0.5); k = 0
 
     def mk(**kw):
         nonlocal k
@@ -97,6 +98,10 @@ def main():
     L = drive(mk(), [(4.0, 0.06, 0.0)], fs=0.9); go = next((t for t, q, _ in L if q > 0.02), None); chk('무거워서 안 떨어지면 더 세게 밀어 결국 출발', go is not None, f'{go and round(go, 2)}초')
     L = drive(mk(), [(6.0, 0.12, 0.0)], stall=(2.0, 3.0, 0.9)); st = [o for t, q, o in L if 2.6 < t < 3.0]; after = [q for t, q, _ in L if t > 5]
     chk('가다가 걸리면 떼는 출력을 다시 주고, 풀리면 달림', max(o[0] for o in st) >= 1100 and min(after) > 0.05, f'걸렸을 때 앞 출력 {max(o[0] for o in st):.0f}, 풀린 뒤 {sum(after) / len(after):.3f}')
+    for sl, f in ((0.0005, 0.8), (0.001, 0.9), (0.0025, 0.8), (0.0025, 0.95)):
+        L = drive(mk(**PI), [(3.0, 0.12, 0.126)], fs=f, slack=sl); go = next((i for i, q in enumerate(L) if q[1] > 0.02), None); pre = [q[2][0] for q in L[1:go]]
+        drop = max((max(pre[:i + 1]) - x for i, x in enumerate(pre)), default=0.0)
+        chk(f'바퀴가 {sl * 1000:.1f} mm 움찔해도 떠나기 전에 힘을 빼지 않음(정지마찰 {f})', go is not None and go * 0.02 < 1.2 and drop < 200, f'출발 {go and round(go * 0.02, 2)}초, 출발 전 힘 빠짐 {drop:.0f}')
     for b in (0, 3):
         L = drive(mk(), [(3.0, 0.12, 0.0)], bad=b); pk = max(q for _, q, _ in L); chk(f'M{b + 1} 엔코더가 멈춰 있어도 움직이고 폭주하지 않음', 0.08 < pk < 0.35, f'최고 {pk:.3f}')
     nd = mk(); drive(nd, [(1.5, 0.12, 0.0)]); a1 = nd._soft[0] is not None; drive(nd, [(1.0, 0.0, 0.5)]); a2 = nd._soft == [None] * 4; drive(nd, [(1.0, 0.0, 0.0)]); a3 = nd._soft == [None] * 4

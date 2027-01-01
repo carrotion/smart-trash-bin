@@ -15,6 +15,7 @@ import rclpy
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Imu, LaserScan
+from std_msgs.msg import Int32MultiArray
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from arc_drive import ArcDrive, arc_pose, arc_room, wrap
@@ -36,7 +37,7 @@ def main():
     v0 = volts()
     if not a.dry and (v0 is None or v0 < MIN_V):
         print(f'❌ 배터리 {v0} V — {MIN_V} V 이상에서만'); return 2
-    rclpy.init(); n = rclpy.create_node('arc_test'); S = dict(gz=0.0, g=[], scan=None, ts=0.0, pose=None, v=0.0, over=None)
+    rclpy.init(); n = rclpy.create_node('arc_test'); S = dict(gz=0.0, g=[], scan=None, ts=0.0, pose=None, v=0.0, over=None, enc=[])
 
     def on_imu(m):
         S['gz'] = m.angular_velocity.z; S['g'].append((time.time(), m.angular_velocity.z))
@@ -45,6 +46,7 @@ def main():
         p = m.pose.pose; S.update(pose=(p.position.x, p.position.y, yaw_of(p.orientation)), v=m.twist.twist.linear.x)
     n.create_subscription(Imu, '/imu/data', on_imu, 100); n.create_subscription(Odometry, '/odometry/filtered', on_odom, 20)
     n.create_subscription(LaserScan, '/scan', lambda m: S.update(scan=m, ts=time.monotonic()), 5)
+    n.create_subscription(Int32MultiArray, '/wheel_encoders', lambda m: S['enc'].append([time.time(), *m.data]), 50)
     pub = n.create_publisher(Twist, '/cmd_vel', 10)
 
     class Abort(Exception):
@@ -93,7 +95,7 @@ def main():
         if not room_ok(dist, deg):
             raise Abort('여유 부족')
         spin(0.6); scan0, p0 = S['scan'], S['pose']; S['g'] = []; ts = time.time()
-        A.trace = []; traces.append(dict(dist=dist, deg=deg, cmd=A.trace, gyro=S['g']))       # 중단돼도 남게 먼저 넣는다
+        A.trace = []; S['enc'] = []; traces.append(dict(dist=dist, deg=deg, cmd=A.trace, gyro=S['g'], enc=S['enc']))       # 중단돼도 남게 먼저 넣는다
         r = A.arc_by(dist, math.radians(deg)); secs = time.time() - ts; g = list(S['g']); spin(0.6); p1 = S['pose']
         # EKF가 본 이동을 첫 어림으로 라이다 정합 → 실제 이동
         c, s = math.cos(p0[2]), math.sin(p0[2]); dx, dy = p1[0] - p0[0], p1[1] - p0[1]; ex, ey, eth = c * dx + s * dy, -s * dx + c * dy, wrap(p1[2] - p0[2])

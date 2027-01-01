@@ -333,7 +333,9 @@ class DiffDriveNode(Node):
         # 왜: 시킨 속도보다 48~109% 빠르게 튀어 나갔다. 서 있는 바퀴를 떼는 출력(ff_pwm0)이, 구르기 시작한 것을
         #   늦게 아는 동안(엔코더 80 ms 간격 + 평균) 계속 나가고, 그동안 적분도 쌓인다. 켜면:
         #   ① 떼는 출력을 soft_start_ratio배에서 시작해 soft_start_sec 동안 1배까지 올린다(가장 약한 힘에서 떨어지게)
-        #   ② 평균 내지 않은 엔코더 값으로 구름을 알고, 가다가 0.3초 넘게 걸리면 떼는 출력을 온전히 다시 준다
+        #   ② 바퀴가 3 mm를 굴러야 출발한 것으로 본다. ⚠️ 첫 판은 평균 내지 않은 속도가 0.005 m/s만 넘으면 구른다고 봤다가,
+        #     톱니 틈만큼 움찔한 것(바닥 기록에서 1~2.8 mm)에 힘을 빼버려 호 주행에서 1.5초 동안 못 떠났다(01-01 22:16).
+        #     움찔하는 동안은 올리던 힘을 그대로 붙들고만 있는다. 가다가 0.3초 넘게 걸리면 떼는 출력을 온전히 다시 준다
         #   ③ 올리는 동안은 적분하지 않고(다 올려도 안 구르면 다시 적분 → 걸린 채 있지 않음), 목표를 처음 넘으면 쌓인 적분을 비운다
         self.declare_parameter('soft_start_sec', 0.0)
         self.declare_parameter('soft_start_ratio', 0.5)
@@ -552,6 +554,7 @@ class DiffDriveNode(Node):
         self._soft_start_ratio = float(p('soft_start_ratio').value)
         self._soft = [None] * 4            # 바퀴별 부드러운 출발 상태 {dir, t, rolling, crossed, still}
         self._wheel_valid = [True] * 4
+        self._wheel_travel = [0.0] * 4     # 엔코더로 잰 누적 이동(m, 전진 +) — 출발 판정용
         self._velocity_max_pwm = p('velocity_max_pwm').value
         self._max_linear_speed = p('max_linear_speed').value
         self._encoder_stale_sec = p('encoder_stale_sec').value
@@ -1203,6 +1206,7 @@ class DiffDriveNode(Node):
                     k = 'L' if i in self.LEFT else 'R'
                     val = sp[i] if self._wheel_valid[i] else side[k]
                     if val is not None:
+                        self._wheel_travel[i] += val * dt
                         self._wheel_speed[i] = 0.5 * self._wheel_speed[i] + 0.5 * val
                 self._vel_prev = (list(counts), ts)
         return time.monotonic() - ts < self._encoder_stale_sec
@@ -1213,16 +1217,21 @@ class DiffDriveNode(Node):
         st = self._soft[i]
         if st is None or st['dir'] != d:
             # 이미 그 방향으로 구르고 있으면(다른 동작에서 이어짐) 출발이 아니다
-            st = self._soft[i] = {'dir': d, 't': 0.0, 'rolling': d * self._wheel_speed[i] > self._ff_moving_threshold, 'crossed': False, 'still': 0.0}
-        st['t'] += dt
+            st = self._soft[i] = {'dir': d, 't': 0.0, 'rolling': d * self._wheel_speed[i] > self._ff_moving_threshold, 'crossed': False, 'still': 0.0, 'x0': self._wheel_travel[i]}
         # 오독 판정된 바퀴는 자기 값 대신 섞은 값(같은 측 값)으로 본다
         raw = self._wheel_speed_raw[i] if self._wheel_valid[i] else self._wheel_speed[i]
-        if d * raw > 0.005:
-            st['rolling'], st['still'] = True, 0.0
+        moving = d * raw > 0.005
+        if not st['rolling'] and d * (self._wheel_travel[i] - st['x0']) >= 0.003:
+            st['rolling'] = True
+        if not st['rolling'] and not moving:
+            st['t'] += dt                      # 움찔하는 동안은 힘을 더 올리지도 빼지도 않는다
+        if moving:
+            st['still'] = 0.0
         elif st['rolling']:
             st['still'] += dt
             if st['still'] > 0.3:          # 가다가 걸림(문턱 등) → 떼는 출력을 온전히 다시 준다
                 st['rolling'], st['still'], st['t'] = False, 0.0, self._soft_start_sec
+                st['x0'] = self._wheel_travel[i]
         if d * self._wheel_speed[i] > abs(s) and not st['crossed']:
             st['crossed'] = True
             if self._wheel_i[i] * s > 0:
