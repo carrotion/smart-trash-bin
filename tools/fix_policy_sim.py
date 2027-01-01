@@ -18,14 +18,17 @@ HERE = os.path.dirname(os.path.abspath(__file__)); DR = np.array(json.load(open(
 H = DR[DR[:, 0] == 0.5]; STOP = 2.9; LV = L.LEVELS['이어 달리기 0.20 m/s']       # 서서 맞추기 한 번: 멈춤·출발 2.1 + 쉼 0.84초(실제 기록)
 U = lambda d: 0.02 + 0.045 * d                                                    # 로봇이 짐작하는 자기 오차(m, 실제 90% 값보다 조금 크게)
 # 이름: (서서 맞추는 간격 m, 달리며 맞추는 간격 m, 조건: 좁은 곳 앞·짐작 오차·도착 전·이상 감지)
-POL = {'이어 달리되 0.4 m마다 서서 맞춤': (0.4, None, ''), '이어 달리되 1.5 m마다 서서 맞춤': (1.5, None, ''), '끝까지 안 맞춤(대략 위치만)': (None, None, ''),
-       '달리며 0.5 m마다 맞춤': (None, 0.5, ''), '도착 전에만': (None, None, 'g'), '도착 전 + 이상할 때': (None, None, 'ge'),
-       '조건: 좁은 곳 앞 + 도착 전': (None, None, 'ng'), '조건: 오차가 여유를 넘을 때 + 도착 전': (None, None, 'ug'), '조건: 오차가 여유를 넘을 때 + 도착 전 + 이상할 때': (None, None, 'uge'), '조건 모두(좁은 곳·오차·도착·이상)': (None, None, 'nuge')}
+#   벽 거리 조건(사용자 제안): w = 라이다로 본 벽이 이 거리 안이면 서서 맞춤, x = 그러면서 계획보다 2 cm 넘게 가까울 때만, s = 먼저 12 cm 안에서 늦추고(0.10 m/s) 달리며 맞춤
+POL = {'이어 달리되 0.4 m마다 서서 맞춤': (0.4, None, '', 0), '끝까지 안 맞춤(대략 위치만)': (None, None, '', 0), '달리며 0.5 m마다 맞춤': (None, 0.5, '', 0),
+       '벽 거리만(5 cm)': (None, None, 'w', .05), '벽 거리만(8 cm)': (None, None, 'w', .08), '벽 거리만(12 cm)': (None, None, 'w', .12), '조건 모두(앞서 정한 것)': (None, None, 'nuge', 0),
+       '조건 모두 + 벽 5 cm': (None, None, 'nugew', .05), '조건 모두 + 벽 8 cm': (None, None, 'nugew', .08), '조건 모두 + 벽 8 cm(계획보다 가까울 때)': (None, None, 'nugex', .08), '조건 모두 + 벽 12 cm(계획보다 가까울 때)': (None, None, 'nugex', .12),
+       '조건 모두 + 12 cm 늦춤 + 벽 6 cm(계획보다 가까울 때)': (None, None, 'nugexs', .06)}
+LAG = 0.06          # 벽을 보고 실제로 설 때까지 더 가는 거리(m): 라이다 0.1초 + 제동 실측 0.15 m/s 1~5 cm
 
 
 def sim(segs, pol, rng):
     """돌려주는 값: 서서 맞춘 수, 달리며 맞춘 수, 벽에 닿음, 도착 오차(m), 실제 벽까지 최소(m)."""
-    stop_d, move_d, cond = pol; e = np.zeros(2); eh = 0.0; since = 0.0; nstop = nmove = 0; hit = False; near = 9.0; gone = 0.0; tot = sum(q[1][-1] for q in segs); acc = 0.0; odd = False
+    stop_d, move_d, cond, thr = pol; off = np.zeros(2); brake = None; slow = 0.0; miss = 0; e = np.zeros(2); eh = 0.0; since = 0.0; nstop = nmove = 0; hit = False; near = 9.0; gone = 0.0; tot = sum(q[1][-1] for q in segs); acc = 0.0; odd = False
     slip_at = rng.random() * tot if rng.random() < 0.1 else 1e9
     for (X, Y, T, m), Q, _ in segs:
         for i in range(1, len(Q)):
@@ -35,6 +38,7 @@ def sim(segs, pol, rng):
             e += [-math.sin(T[i]) * eh * d, math.cos(T[i]) * eh * d]
             if gone > slip_at:
                 slip_at = 1e9; a = rng.uniform(0, 2 * math.pi); z = rng.uniform(0.10, 0.25); e += [z * math.cos(a), z * math.sin(a)]; odd = rng.random() < 0.9
+            off += (e - off) * min(1.0, d / 0.3)                 # 위치가 틀어지면 차체는 0.3 m쯤에 걸쳐 틀린 길로 옮겨 간다
             k = np.searchsorted(Q, Q[i] + 0.6); ahead = float(m[i:k + 1].min()); left = tot - gone; want = 0
             if stop_d and since >= stop_d:
                 want = 2
@@ -42,15 +46,24 @@ def sim(segs, pol, rng):
                 want = 1
             elif since > 0.3 and (('n' in cond and ahead < 0.15) or ('u' in cond and U(since) > max(0.03, ahead - 0.03)) or ('g' in cond and left < 0.5 and since > 0.5)):
                 want = 1
+            bm = float(WD.body_margin(np.array([X[i] + off[0]]), np.array([Y[i] + off[1]]), np.array([T[i] + eh]))[0]); see = bm + rng.normal(0, 0.01)      # 라이다가 보는 진짜 벽 거리
+            if brake is None and since > 0.25 and gone > 0.3 and left > 0.3 and ('w' in cond or 'x' in cond) and see < thr and ('w' in cond or see < m[i] - 0.02):
+                brake = gone + LAG
+            if 's' in cond and see < 0.12:
+                slow += d * 5.0                              # 0.20 → 0.10 m/s
+                if since > 0.25 and see < m[i] - 0.02:
+                    want = want or 1
+            if brake is not None and gone >= brake:
+                want = 2; brake = None
             if 'e' in cond and odd:
                 want = 2; odd = False
             if want == 1 and rng.random() < 0.05:
                 want = 2 if 'e' in cond else 0                # 달리며 맞추기가 안 맞으면 그때만 선다
             if want:
                 q = 0.02 if want == 1 else 0.01; e = rng.normal(0, q / 1.4, 2); eh = math.radians(rng.normal(0, 0.5)); since = 0.0; nstop += want == 2; nmove += want == 1; odd = False
-            if i % 2 == 0 and gone > 0.3 and left > 0.3:
-                o = rng.normal(0, 0.012); b = float(WD.body_margin(np.array([X[i] + e[0] - math.sin(T[i]) * o]), np.array([Y[i] + e[1] + math.cos(T[i]) * o]), np.array([T[i] + eh]))[0]); near = min(near, b); hit |= b <= 0.0 < m[i]
-    return nstop, nmove, hit, float(np.hypot(*e)), near
+            if gone > 0.3 and left > 0.3:
+                near = min(near, bm); hit |= bm <= 0.0 < m[i]; miss += bm < 0.03 <= m[i] - 0.02
+    return nstop, nmove, hit, float(np.hypot(*e)), near, slow, miss > 0
 
 
 def _job(a):
@@ -83,9 +96,9 @@ def main():
     with Pool(3) as p:
         R = p.map(_job, tr, chunksize=1)
     now = np.mean([r[0] for r in R]); base = np.mean([r[1] for r in R]); n = len(R) * a.seeds
-    print(f'길 {len(R)}개 × {a.seeds}번 = 주행 {n}번. 지금 방식(걸음마다 섬) {now:.0f}초\n| 정확한 위치를 보는 때 | 시간 | 몇 배 | 서서 봄 | 달리며 봄 | 벽에 닿음 | 도착 오차 50/95% |\n|---|---|---|---|---|---|---|')
+    print(f'길 {len(R)}개 × {a.seeds}번 = 주행 {n}번. 지금 방식(걸음마다 섬) {now:.0f}초\n| 정확한 위치를 보는 때 | 시간 | 몇 배 | 서서 봄 | 달리며 봄 | 벽에 닿음 | 3 cm 안까지 감 | 도착 오차 50/95% |\n|---|---|---|---|---|---|---|---|')
     for k in POL:
-        z = np.array([x for r in R for x in r[2][k]], float); t = base + z[:, 0].mean() * STOP; print(f'| {k} | {t:.0f}초 | {now / t:.1f} | {z[:, 0].mean():.1f}번 | {z[:, 1].mean():.1f}번 | {int(z[:, 2].sum())} ({z[:, 2].mean():.1%}) | {np.percentile(z[:, 3], 50) * 100:.0f}/{np.percentile(z[:, 3], 95) * 100:.0f} cm |')
+        z = np.array([x for r in R for x in r[2][k]], float); t = base + z[:, 0].mean() * STOP + z[:, 5].mean(); print(f'| {k} | {t:.0f}초 | {now / t:.1f} | {z[:, 0].mean():.1f}번 | {z[:, 1].mean():.1f}번 | {int(z[:, 2].sum())} ({z[:, 2].mean():.1%}) | {z[:, 6].mean():.1%} | {np.percentile(z[:, 3], 50) * 100:.0f}/{np.percentile(z[:, 3], 95) * 100:.0f} cm |')
 
 
 WD = None
