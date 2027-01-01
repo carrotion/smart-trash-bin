@@ -16,7 +16,8 @@ CORE = ['tools/turn_to_angle.py', 'tools/drive_distance.py', 'tools/step_navigat
         'tools/pose_check.py', 'tools/relocate.py', 'tools/locate_on_map.py', 'tools/explore_map_filter.py', 'tools/keepout.py', 'tools/carry_zones.py',
         'robot/src/smart_trash_motion/smart_trash_motion/diff_drive_node.py',
         'robot/src/smart_trash_sensors/smart_trash_sensors/imu_publisher_node.py', 'tools/test_board_reset.py', 'tools/motor_dashboard.py',
-        'tools/step_nav_action_server.py', 'tools/estop_common.py']
+        'tools/step_nav_action_server.py', 'tools/estop_common.py',
+        'tools/arc_drive.py', 'tools/test_arc_drive_sim.py', 'tools/arc_test.py']
 
 
 def run(name, cmd, timeout, ok_pattern=None):
@@ -38,6 +39,7 @@ def main():
     a = ap.parse_args()
     res = [run('정적 검사(pyflakes, 핵심 파일)', [sys.executable, '-m', 'pyflakes'] + CORE, 60),
            run('④ 각도 회전 로직 가상 시험', [sys.executable, 'tools/test_turn_to_angle_sim.py'], 400),
+           run('⑥ 호 주행 로직 가상 시험', [sys.executable, 'tools/test_arc_drive_sim.py'], 120),
            run('4층 주행기 로직 가상 시험', [sys.executable, 'tools/test_step_navigator_sim.py'], 60),
            run('탐색기용 지도 필터 규칙', [sys.executable, 'tools/explore_map_filter.py', '--self-test'], 30),
            run('금지 구역 옮기기 계산', [sys.executable, 'tools/carry_zones.py', '--self-test'], 30),
