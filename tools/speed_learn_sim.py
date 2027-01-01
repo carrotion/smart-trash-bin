@@ -18,9 +18,12 @@ LEVELS = {'이어 달리기 0.20 m/s': (0.20, 0.3, 0.6, (0.028, 2.22), 2.0), '0.
           '더 빠른 모터 1.0 m/s': (1.0, 1.5, 3.0, (0.010, 0.5), 0.3), '더 빠른 모터 1.5 m/s': (1.5, 2.0, 4.0, (0.008, 0.4), 0.3)}
 
 
-def route(W, s, g):
+MID = dict(C5, side=10.0, side_pt=30.0)                                                          # 옆이 비었으면 가운데로(2027-01-01 안방 문에서 문틀 4.5 cm로 붙던 것)
+
+
+def route(W, s, g, cfg=None):
     """멈춤 없이 이어진 토막들: [(자세 배열 x, y, 방향, 옆 여유, 거리), 그 앞에서 서서 돌 각]."""
-    d = []; r = M.run(W, s, g, C5, dense=d); out = []
+    d = []; r = M.run(W, s, g, cfg or C5, dense=d); out = []
     for X, Y, H, m, Q, spin in d:
         if out and spin == 0.0:
             o = out[-1]; o[0] = [np.r_[a, b[1:]] for a, b in zip(o[0], (X, Y, H, m))]; o[1] = np.r_[o[1], o[1][-1] + Q[1:]]

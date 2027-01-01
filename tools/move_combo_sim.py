@@ -18,7 +18,7 @@ MAP = os.path.expanduser('~/maps/home_20261122_explore12'); RES, OX, OY = 0.05, 
 HALF, PAUSE = 0.11, 0.84                                    # 차체 반폭, 동작 사이 쉬는 시간(초)
 TURN = (0.028, 2.22); GO = {0.20: (5.168, 2.08), 0.15: (6.798, 1.80), 0.12: (8.6, 1.70), 0.30: (3.5, 2.35)}   # (1당 초, 고정 초). 12-25 이후 실제 주행 맞춤, 0.12는 호 시험, ⚠️ 0.30은 안 재 본 어림값
 BODY = np.array([(a, b) for a in (-HALF, 0, HALF) for b in (-HALF, 0, HALF)])
-CONF = dict(diag=False, curve=False, chain=False, lmax=1.5, k=1.07, vcurve=0.12, open_m=0.20, err=None, vmax=0.20, tight_len=0.4, tight_chain=False)
+CONF = dict(side=0.0, side_pt=0.0, diag=False, curve=False, chain=False, lmax=1.5, k=1.07, vcurve=0.12, open_m=0.20, err=None, vmax=0.20, tight_len=0.4, tight_chain=False)
 # 옆 여유(m) = 5 cm + 1 m마다 2.3 cm, 최대 12 cm. 근거: 직진 시험 105번에서 방향 오차 최대 1.33°(= 1 m에 2.3 cm), 옆 밀림 최대 1.4 cm.
 #   5 cm = 충돌 감시 직진 정지 구역 3 cm + 라이다 1 cm + 1 cm
 ERR = (0.05, 0.023, 0.12)
@@ -40,6 +40,8 @@ def wrap(a):
 class World:
     def __init__(self):
         im = cv2.imread(MAP + '.pgm', 0); self.free = (im > 205)[::-1].copy()       # 모르는 칸도 막힌 것으로
+        self.known = (im != 205)[::-1]
+        self.seen = ~(im < 50)[::-1]                                                # 라이다가 뚫고 보는 칸(벽만 막음, 금지 구역은 안 보임)
         h, w = self.free.shape; zs = [z['poly'] for z in json.load(open(MAP + '.keepout.json'))['zones']]
         for p in zs:
             q = np.array([[(x - OX) / RES - 0.5, (y - OY) / RES - 0.5] for x, y in p]); m = np.zeros((h, w), np.uint8)
@@ -58,6 +60,8 @@ class World:
         if key in self.cache:
             return self.cache[key]
         d = self.d; c = (50 + 0.8 * 252 * np.exp(-2.0 * np.maximum(d - HALF, 0)) * (d < 0.46)) / 50 if kind == 'nav' else np.where(d >= 0.33, 5.5, np.where(d >= 0.2, 10.0, 18.0))
+        if kind == 'mid':                                    # 좁은 곳에서 한쪽 벽에 붙지 않고 가운데로(벽에 가까울수록 계속 비싸짐)
+            c = 5.5 + 25.0 * np.clip((0.33 - d) / 0.22, 0, 1) ** 1.5
         c = np.where(d < HALF + 0.005, np.inf, c).ravel().tolist(); w, n = self.w, self.w * self.h
         i, j = self.ij(goal[0], goal[1]); s = int(i) * w + int(j); D = [math.inf] * n; nx = list(range(n)); D[s] = 0.0; Q = [(0.0, s)]
         N = [(1, 1), (-1, 1), (w, 1), (-w, 1), (w + 1, 1.41421), (w - 1, 1.41421), (-w + 1, 1.41421), (-w - 1, 1.41421)]
@@ -122,8 +126,8 @@ def sample(x, y, th, sg, a, R, L, ds=0.04):
 
 def run(W, start, goal, cfg, trace=None, tmax=900, dense=None):
     """한 번 주행. 돌려주는 값: ok, 초, 멈춤 수, 제자리 회전 수, 간 거리, 가장 가까운 벽(차체 표면), 움직인 횟수."""
-    x, y, th = start; T = 0.0; stops = turns = moves = 0; dist = 0.0; near = 9.0; moving = False; kind = 'nav' if cfg is None else 'sec'
-    C = None if cfg is None else dict(CONF, **cfg); Ds, _, dirs, has = W.field(goal, 'sec')
+    x, y, th = start; T = 0.0; stops = turns = moves = 0; dist = 0.0; near = 9.0; moving = False; C = None if cfg is None else dict(CONF, **cfg); kind = 'nav' if cfg is None else 'mid' if C['side'] else 'sec'
+    Ds, _, dirs, has = W.field(goal, 'mid' if kind == 'mid' else 'sec')
 
     def turn_to(h):
         nonlocal T, turns, stops, th, near
@@ -174,6 +178,8 @@ def run(W, start, goal, cfg, trace=None, tmax=900, dense=None):
             vs = np.where(op, np.where((tot > 0.6) & (mn >= 0.15), C['vmax'], 0.20), 0.12 if C['tight_chain'] else 0.15); vs = np.where(~op & ~long, 0.15, vs); vc = np.minimum(vs, C['vcurve'])
             per, fix = ({v: np.select([np.isclose(w, v2) for v2 in GO], [GO[v2][n] for v2 in GO]) for v, w in (('s', vs), ('c', vc))} for n in (0, 1)); t = per['c'] * a * R + per['s'] * L
             over = np.where(moving & ~spin, 0.0, fix['s'] + PAUSE) + spin * (TURN[1] + TURN[0] * np.degrees(np.abs(g)) + PAUSE + (3.0 if W.clear(x, y) < 0.22 else 0) + (1.0 if moving else 0))
+            if C['side']:                                    # 여유 12 cm보다 좁은 만큼 1 m당 벌점(초)
+                t = t + C['side'] * tot * np.where(skip, 0.0, np.clip((0.12 - M) / 0.12, 0, 1)).mean(1) + C['side_pt'] * np.clip((0.12 - mn) / 0.12, 0, 1)      # 뒤 항: 모서리에 잠깐 붙는 것도 벌점
             mis = np.where(has[u], np.abs(wrap(dirs[u] - he)), 0.0); D = np.where(ok, Ds[u], 1e6)
             hh = np.where(gl, 0.0, D + np.where(C['chain'] & op, 0, 2.9) + 5.0 * np.minimum(1.0, mis / math.radians(20)) * np.where(C['curve'] & (mis < 0.8), 0.5, 1)); b = int(np.argmin(np.where(ok, t + over + hh, 1e9)))
             best = tuple(q[b] for q in (t, t, over, spin, sg, a, R, L, h0, X, Y, H, Q, op, M, per['c'], per['s']))
