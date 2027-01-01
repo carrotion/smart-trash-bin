@@ -1,0 +1,176 @@
+{
+ "criteria": {
+  "yaw_ekf": 3.0,
+  "yaw_icp": 4.0,
+  "pos_cm": 5.0,
+  "peak": 0.78
+ },
+ "rate": 0.9,
+ "args": {
+  "dist": 0.5,
+  "degs": [
+   20,
+   45,
+   90
+  ],
+  "v": 0.12,
+  "reps": 1,
+  "about": true,
+  "dry": false,
+  "label": "floor1"
+ },
+ "volts": [
+  11.96,
+  11.888
+ ],
+ "stopped": "회전 +1.65 rad/s",
+ "rows": [
+  {
+   "kind": "arc",
+   "dist": 0.5,
+   "deg": 20,
+   "ok": true,
+   "msg": "",
+   "yaw_ekf": 5.819069788758252,
+   "yaw_icp": 5.550570707647331,
+   "turned_icp": 25.55057070764733,
+   "pos_cm": 0.6994870246953636,
+   "peak": 0.5503192173974611,
+   "dev_deg": 4.430502492056245,
+   "secs": 5.600280046463013,
+   "resid_cm": 2.816240823927051,
+   "pass": {
+    "yaw_ekf": false,
+    "yaw_icp": false,
+    "pos_cm": true,
+    "peak": true
+   }
+  },
+  {
+   "kind": "retrace",
+   "dist": -0.5,
+   "deg": -20,
+   "ok": true,
+   "msg": "",
+   "yaw_ekf": 11.596565407748841,
+   "yaw_icp": 11.388209755543503,
+   "turned_icp": -31.388209755543503,
+   "pos_cm": 4.821599399697993,
+   "peak": 0.9845505286472477,
+   "dev_deg": 4.234006011820356,
+   "secs": 5.524076223373413,
+   "resid_cm": 2.8713797711950253,
+   "pass": {
+    "yaw_ekf": false,
+    "yaw_icp": false,
+    "pos_cm": true,
+    "peak": false
+   }
+  },
+  {
+   "kind": "arc",
+   "dist": 0.5,
+   "deg": -20,
+   "ok": true,
+   "msg": "",
+   "yaw_ekf": 1.6535751114987889,
+   "yaw_icp": 1.5662304150161575,
+   "turned_icp": -21.566230415016157,
+   "pos_cm": 5.174611623831201,
+   "peak": 0.312607077861932,
+   "dev_deg": 4.209609254889771,
+   "secs": 5.041579484939575,
+   "resid_cm": 2.514746939603796,
+   "pass": {
+    "yaw_ekf": true,
+    "yaw_icp": true,
+    "pos_cm": false,
+    "peak": true
+   }
+  },
+  {
+   "kind": "retrace",
+   "dist": -0.5,
+   "deg": 20,
+   "ok": true,
+   "msg": "",
+   "yaw_ekf": 0.23236496926329409,
+   "yaw_icp": 0.6190620106198317,
+   "turned_icp": 19.38093798938017,
+   "pos_cm": 1.6541089538050735,
+   "peak": 0.2728841297567949,
+   "dev_deg": 3.9053894974385237,
+   "secs": 5.899599075317383,
+   "resid_cm": 2.4906375036962363,
+   "pass": {
+    "yaw_ekf": true,
+    "yaw_icp": true,
+    "pos_cm": true,
+    "peak": true
+   }
+  },
+  {
+   "kind": "arc",
+   "dist": 0.5,
+   "deg": 45,
+   "ok": true,
+   "msg": "",
+   "yaw_ekf": 23.247623021354926,
+   "yaw_icp": 22.42045764495603,
+   "turned_icp": 67.42045764495603,
+   "pos_cm": 3.8057274467081426,
+   "peak": 1.2037610461747146,
+   "dev_deg": 18.115017882518575,
+   "secs": 5.456047773361206,
+   "resid_cm": 2.7532175995350094,
+   "pass": {
+    "yaw_ekf": false,
+    "yaw_icp": false,
+    "pos_cm": true,
+    "peak": false
+   }
+  },
+  {
+   "kind": "retrace",
+   "dist": -0.5,
+   "deg": -45,
+   "ok": true,
+   "msg": "",
+   "yaw_ekf": 7.406561003172321,
+   "yaw_icp": 6.545476334112742,
+   "turned_icp": -51.54547633411274,
+   "pos_cm": 2.782338801807347,
+   "peak": 1.2127547113398869,
+   "dev_deg": 24.192645583292492,
+   "secs": 6.034128427505493,
+   "resid_cm": 2.353847520512149,
+   "pass": {
+    "yaw_ekf": false,
+    "yaw_icp": false,
+    "pos_cm": true,
+    "peak": false
+   }
+  },
+  {
+   "kind": "arc",
+   "dist": 0.5,
+   "deg": -45,
+   "ok": true,
+   "msg": "",
+   "yaw_ekf": 10.83662831402058,
+   "yaw_icp": 10.45202822680453,
+   "turned_icp": -55.45202822680453,
+   "pos_cm": 4.562341419410231,
+   "peak": 0.9606446147673303,
+   "dev_deg": 13.843284719225753,
+   "secs": 5.649347543716431,
+   "resid_cm": 3.506930793333772,
+   "pass": {
+    "yaw_ekf": false,
+    "yaw_icp": false,
+    "pos_cm": true,
+    "peak": false
+   }
+  }
+ ]
+}

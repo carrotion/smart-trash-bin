@@ -2,7 +2,7 @@
 
 서서 돌고 곧게 가는 대신, 정해진 거리를 가는 동안 정해진 각만큼 고르게 돈다(2027-01-01 사용자 제안).
 방향 목표를 **간 거리에 묶는다**: 거리의 절반을 갔으면 각도도 절반. 회전이 둔하면(09-26 실측: 달리는 중 0.1 rad/s 명령은
-35~52%만 먹힘) 방향 오차로 회전 명령을 더해 따라잡는다. 회전 명령이 w_max를 넘을 급한 호는 속도를 낮추고, 그래도 안 되면 거절한다.
+35~52%만 먹힘) 방향 오차로 회전 명령을 더해 따라잡는다. 안쪽 바퀴가 뒤집힐 급한 호는 거절한다(w_limit).
 부호: dist + = 앞 / − = 뒤, dyaw + = 왼쪽(반시계)으로 방향이 바뀜. 앞으로 +60°, 뒤로 +60°면 합쳐 120° 돈다(차를 앞뒤로 돌리기).
 
     ad = ArcDrive(pub, spin, get_pose, get_speed, clear_fn=...)
@@ -14,6 +14,15 @@ import time
 from geometry_msgs.msg import Twist
 
 HALF = 0.11       # 차체 반폭(m), speed_floor_sweep와 같다
+# ⚠️ 2027-01-01 바닥 시험: 안쪽 바퀴 목표(v − |w|·반폭)가 반대로 뒤집히면 차체가 제자리 회전처럼 확 돈다(45° 호에서 1.2~1.65 rad/s).
+#   구동 노드의 방향 유지가 회전 명령에 최대 0.3 rad/s를 더하므로 그 몫까지 빼고 회전 명령을 제한한다. 두 값은 diff_drive_node와 같아야 한다.
+TRACK_HALF = 0.3291 / 2      # wheel_separation / 2 (실효 바퀴 간격)
+HOLD_CORR = 0.3              # yaw_hold_max_corr
+
+
+def w_limit(v):
+    """속도 명령 v에서 안쪽 바퀴가 뒤집히지 않는 회전 명령 상한(rad/s)."""
+    return max(0.0, abs(v) / TRACK_HALF - HOLD_CORR)
 
 
 def wrap(a):
@@ -47,14 +56,19 @@ def arc_room(pts, dist, dyaw, margin=0.05, ds=0.02):
 
 
 class ArcDrive:
+    """기본값(2027-01-01, tools/test_arc_drive_sim.py의 차체 14가지에서 고름): 도는 동안 속도를 줄이지 않는다(끝에서 줄이면 안쪽 바퀴가 뒤집힌다),
+    방향 보정은 약하게(1.0) — 회전이 명령보다 약 0.6초 늦어서 2.0에서는 지나쳤다."""
     abort = None      # 함수를 주면 움직이는 내내 묻고 True면 선다(취소)
+    k_max = 1.07      # 호의 급한 정도 한도(rad/m), cap() 참고
+    trace = None      # 목록을 주면 제어 한 번마다 (시각, 속도 명령, 회전 명령, 잰 속도, 간 거리, 돈 각)을 넣는다
 
-    def __init__(self, pub, spin, get_pose, get_speed, clear_fn=None, v_max=0.12, v_min=0.06, accel=0.3, kp=1.5, coast_s=0.17,
-                 w_max=0.6, yaw_kp=2.0, corr_max=0.3, lead_s=0.25, dev_max_deg=25.0, settle_speed=0.01, settle_s=0.3):
+    def __init__(self, pub, spin, get_pose, get_speed, clear_fn=None, v_max=0.12, v_min=0.12, accel=0.3, kp=1.5, coast_s=0.17,
+                 w_max=0.6, yaw_kp=1.0, corr_max=0.3, lead_s=0.0, no_flip=True, dev_max_deg=25.0, settle_speed=0.01, settle_s=0.3):
         self.pub, self.spin, self.get_pose, self.get_speed = pub, spin, get_pose, get_speed
         self.clear_fn = clear_fn or (lambda s, dist, dyaw: True)      # clear_fn(간 거리, dist, dyaw) → 남은 호가 비었나
         self.v_max, self.v_min, self.accel, self.kp, self.coast_s = v_max, v_min, accel, kp, coast_s
         self.w_max, self.yaw_kp, self.corr_max, self.lead_s = w_max, yaw_kp, corr_max, lead_s
+        self.no_flip = no_flip
         self.dev_max = math.radians(dev_max_deg); self.settle_speed, self.settle_s = settle_speed, settle_s
 
     def _cmd(self, v, w):
@@ -77,10 +91,10 @@ class ArcDrive:
             y0 = y
 
     def cap(self, dist, dyaw):
-        """이 호를 도는 최고 속도. 회전 명령에 보정 몫(w_max의 1/4)을 남긴다. v_min으로도 급하면 None."""
-        k = abs(dyaw) / max(abs(dist), 1e-6)
-        v = min(self.v_max, 0.75 * self.w_max / k) if k > 1e-6 else self.v_max
-        return v if v >= self.v_min else None
+        """이 호를 도는 속도, 너무 급하면 None(서서 돌 것). 한도 1.07 rad/m = 0.5 m에 약 30°, 45°는 0.75 m부터.
+        2027-01-01 바닥: 0.12 m/s 명령에 실제 0.20~0.25로 달려 회전이 따라갈 시간이 모자랐다. 0.5 m에서 45°는 회전 명령이 w_limit에 걸려
+        5~9° 모자랐고(0/4), 20°는 4/4 합격, 30°는 1~4° 지나침(1/4). 느리게 가면 w_limit가 더 빨리 줄어 오히려 못 돈다."""
+        return self.v_max if not self.no_flip or abs(dyaw) / max(abs(dist), 1e-6) <= self.k_max else None
 
     def arc_by(self, dist, dyaw):
         t0 = time.time(); sgn = 1.0 if dist > 0 else -1.0; L = abs(dist); vcap = self.cap(dist, dyaw)
@@ -111,7 +125,10 @@ class ArcDrive:
             want = dyaw * min(1.0, max(0.0, gone + v_now * self.lead_s) / L)      # 회전이 늦게 붙는 만큼 앞선 목표
             # 실제로 난 속도에 맞춘 회전 + 어긋난 만큼 보정. 명령 속도로 계산하면 출발할 때 회전만 먼저 붙는다
             w = dyaw / L * max(v_now, min(v_cmd, self.v_min)) + max(-self.corr_max, min(self.corr_max, self.yaw_kp * (want - turned)))
-            self._cmd(sgn * v_cmd, max(-self.w_max, min(self.w_max, w))); self.spin(0.02)
+            w = max(-self.w_max, min(self.w_max, w)); lim = w_limit(v_cmd) if self.no_flip else 9.0; w = max(-lim, min(lim, w)); self._cmd(sgn * v_cmd, w)
+            if self.trace is not None:
+                self.trace.append((now, sgn * v_cmd, w, sgn * v_now, gone, turned))
+            self.spin(0.02)
             e = abs(dyaw * min(1.0, max(0.0, gone) / L) - turned); dev = max(dev, e)
             if e > self.dev_max:
                 ok, msg = False, f'방향이 호에서 {math.degrees(e):.0f}° 벗어남'; break
