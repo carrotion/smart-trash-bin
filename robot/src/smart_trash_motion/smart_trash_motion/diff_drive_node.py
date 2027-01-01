@@ -307,7 +307,10 @@ class DiffDriveNode(Node):
         # ⚠️ 2026-09-26: M4 300 → 800(M3와 같게). 300이면 구르는 중에도 오른쪽 뒤가 약해 방향이
         #   계속 오른쪽으로 흘렀다(2.5초 동안 −1.8° → −2.6°). 바퀴 PI(wheel_kp 0.5)가 약해 이
         #   차이를 못 메운다 — 위 ff_pwm0 주석 참고.
-        self.declare_parameter('ff_pwm0_kinetic', [750.0, 800.0, 800.0, 800.0])
+        # ⚠️ 2027-01-01: 750/800/800/800 → 600/640/640/640, wheel_kp 0.5 → 1.5, wheel_ki 3.0 → 1.5, soft_start 켬(0.5초, 0.4배).
+        #   네 값은 한 벌이다 — 예전 값으로 되돌릴 때도 함께(tools/with_drive_params.py old). 시킨 속도보다 평균 67% 튀던 것이 22%로,
+        #   직진 8/8·회전 4/4·호 8/8 합격. 근거 docs/motion_foundation.md ①
+        self.declare_parameter('ff_pwm0_kinetic', [600.0, 640.0, 640.0, 640.0])
         self.declare_parameter('ff_moving_threshold', 0.02)   # m/s
         self.declare_parameter('ff_front_slope', 0.000608)
         self.declare_parameter('ff_rear_slope', 0.000334)
@@ -326,8 +329,8 @@ class DiffDriveNode(Node):
         self.declare_parameter('side_disagree_rel', 0.5)       # 큰 쪽의 50% 넘게 다르면 불일치
         # 바퀴 속도 PI — 게인은 "m/s 오차당 m/s 보정" 무차원이고 축별 slope로
         # 나눠 PWM으로 바꾼다(앞/뒤 플랜트 이득 차이를 자동 반영).
-        self.declare_parameter('wheel_kp', 0.5)
-        self.declare_parameter('wheel_ki', 3.0)          # 1/s
+        self.declare_parameter('wheel_kp', 1.5)
+        self.declare_parameter('wheel_ki', 1.5)          # 1/s
         self.declare_parameter('wheel_i_limit', 0.5)     # m/s 환산 상한
         # 부드러운 출발 (2027-01-01 추가. docs/motion_foundation.md ①). 0이면 끔 = 예전과 똑같이 동작.
         # 왜: 시킨 속도보다 48~109% 빠르게 튀어 나갔다. 서 있는 바퀴를 떼는 출력(ff_pwm0)이, 구르기 시작한 것을
@@ -337,8 +340,8 @@ class DiffDriveNode(Node):
         #     톱니 틈만큼 움찔한 것(바닥 기록에서 1~2.8 mm)에 힘을 빼버려 호 주행에서 1.5초 동안 못 떠났다(01-01 22:16).
         #     움찔하는 동안은 올리던 힘을 그대로 붙들고만 있는다. 가다가 0.3초 넘게 걸리면 떼는 출력을 온전히 다시 준다
         #   ③ 올리는 동안은 적분하지 않고(다 올려도 안 구르면 다시 적분 → 걸린 채 있지 않음), 목표를 처음 넘으면 쌓인 적분을 비운다
-        self.declare_parameter('soft_start_sec', 0.0)
-        self.declare_parameter('soft_start_ratio', 0.5)
+        self.declare_parameter('soft_start_sec', 0.5)
+        self.declare_parameter('soft_start_ratio', 0.4)
         self.declare_parameter('velocity_max_pwm', 3500)
         # 뒤 520 무부하 최고 0.63 m/s(스펙 178rpm) — 여유를 두고 자른다
         self.declare_parameter('max_linear_speed', 0.5)

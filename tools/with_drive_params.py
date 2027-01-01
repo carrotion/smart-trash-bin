@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """구동 노드의 실시간 설정을 잠깐 바꾼 채 명령 하나를 돌리고, 끝나면(실패·중단돼도) 처음 값으로 되돌려 확인한다.
 
-    python3 tools/with_drive_params.py soft -- python3 tools/drive_distance_test.py --label soft
+    python3 tools/with_drive_params.py old -- python3 tools/drive_distance_test.py --label old
     python3 tools/with_drive_params.py wheel_kp=1.5,wheel_ki=1.5 -- 명령 …
 """
 import signal, subprocess, sys
@@ -10,11 +10,11 @@ import rclpy
 from rcl_interfaces.srv import GetParameters, SetParameters
 from rclpy.parameter import Parameter, parameter_value_to_python
 
-SOFT = 'ff_pwm0_kinetic=525/562/562/562,wheel_kp=1.5,wheel_ki=1.5,soft_start_sec=0.5,soft_start_ratio=0.5'      # motion_foundation.md ① 합격 값
+OLD = 'ff_pwm0_kinetic=750/800/800/800,wheel_kp=0.5,wheel_ki=3.0,soft_start_sec=0.0'      # 2027-01-01 전의 기본값(비교용)
 
 
 def main():
-    i = sys.argv.index('--'); spec = SOFT if sys.argv[1] == 'soft' else sys.argv[1]; cmd = sys.argv[i + 1:]
+    i = sys.argv.index('--'); spec = OLD if sys.argv[1] == 'old' else sys.argv[1]; cmd = sys.argv[i + 1:]
     want = {k: [float(q) for q in x.split('/')] if '/' in x else float(x) for k, x in (p.split('=') for p in spec.split(','))}
     rclpy.init(); n = rclpy.create_node('with_drive_params'); g = n.create_client(GetParameters, '/diff_drive_node/get_parameters'); s = n.create_client(SetParameters, '/diff_drive_node/set_parameters')
 

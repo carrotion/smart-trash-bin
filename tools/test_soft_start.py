@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """구동 노드의 부드러운 출발(soft_start_*) 시험 — 진짜 DiffDriveNode 코드에 가짜 직렬 포트와 가상 차체를 물린다(로봇 없이).
 
-① 꺼 두면 예전 코드(--old 파일)와 출력이 완전히 같다 ② 켜면 출발이 막히지 않고 목표 속도에 간다 ③ 무거워서 안 떨어지면 끝내 더 세게 민다
+① 끄고 예전 값을 주면 예전 코드(--old 파일, 커밋 73a216f)와 출력이 완전히 같다 ② 켜면 출발이 막히지 않고 목표 속도에 간다 ③ 무거워서 안 떨어지면 끝내 더 세게 민다
 ④ 가다가 걸리면 다시 떼어낸다 ⑤ 한 바퀴가 오독해도 움직인다 ⑥ 앞뒤·회전으로 바꿔도 이전 상태가 남지 않는다.
 차체는 speed_model의 것이라 넘침의 크기는 실물보다 약하게 나온다 — 넘침 판정은 바닥에서만 한다.
 
-    git show HEAD:robot/src/smart_trash_motion/smart_trash_motion/diff_drive_node.py > /tmp/old.py
+    git show 73a216f:robot/src/smart_trash_motion/smart_trash_motion/diff_drive_node.py > /tmp/old.py
     ROS_DOMAIN_ID=42 python3 tools/test_soft_start.py [--old /tmp/old.py]
 """
 import argparse, importlib.util, math, os, random, sys, threading
@@ -81,13 +81,13 @@ def main():
     def chk(name, ok, info=''):
         res.append(ok); print(('✅ ' if ok else '❌ ') + name + (f': {info}' if info else ''), flush=True)
     if a.old:
-        old, new = node(a.old, 'old_dd'), node(NEW, 'new_dd'); R = random.Random(3); plan = []
+        old, new = node(a.old, 'old_dd'), node(NEW, 'new_dd', _soft_start_sec=0.0, _wheel_kp=0.5, _wheel_ki=3.0, _ff_pwm0_kinetic=[750.0, 800.0, 800.0, 800.0]); R = random.Random(3); plan = []
         for _ in range(60):
             plan.append((R.choice((0.3, 0.6, 1.2)), R.choice((0, 0, 0.06, 0.12, 0.2, -0.06, -0.15)), R.choice((0, 0, 0, 0.1, -0.3, 0.6))))
         A = B = None; same = n = 0
         A = drive(old, plan, gyro=0.02); B = drive(new, plan, gyro=0.02); n = len(A); same = sum(p == q for p, q in zip(A, B))
         chk('꺼 두면 예전 코드와 출력이 같음', same == n == len(B) and any(any(q[2]) for q in A), f'{same}/{n}번')
-    PI = dict(_ff_pwm0_kinetic=[525.0, 562.0, 562.0, 562.0], _wheel_kp=1.5, _wheel_ki=1.5); on = dict(_soft_start_sec=0.5, _soft_start_ratio=0.5); k = 0
+    on = {}; k = 0                          # 나머지는 모두 지금 기본값으로
 
     def mk(**kw):
         nonlocal k
@@ -99,7 +99,7 @@ def main():
     L = drive(mk(), [(6.0, 0.12, 0.0)], stall=(2.0, 3.0, 0.9)); st = [o for t, q, o in L if 2.6 < t < 3.0]; after = [q for t, q, _ in L if t > 5]
     chk('가다가 걸리면 떼는 출력을 다시 주고, 풀리면 달림', max(o[0] for o in st) >= 1100 and min(after) > 0.05, f'걸렸을 때 앞 출력 {max(o[0] for o in st):.0f}, 풀린 뒤 {sum(after) / len(after):.3f}')
     for sl, f in ((0.0005, 0.8), (0.001, 0.9), (0.0025, 0.8), (0.0025, 0.95)):
-        L = drive(mk(**PI), [(3.0, 0.12, 0.126)], fs=f, slack=sl); go = next((i for i, q in enumerate(L) if q[1] > 0.02), None); pre = [q[2][0] for q in L[1:go]]
+        L = drive(mk(), [(3.0, 0.12, 0.126)], fs=f, slack=sl); go = next((i for i, q in enumerate(L) if q[1] > 0.02), None); pre = [q[2][0] for q in L[1:go]]
         drop = max((max(pre[:i + 1]) - x for i, x in enumerate(pre)), default=0.0)
         chk(f'바퀴가 {sl * 1000:.1f} mm 움찔해도 떠나기 전에 힘을 빼지 않음(정지마찰 {f})', go is not None and go * 0.02 < 1.2 and drop < 200, f'출발 {go and round(go * 0.02, 2)}초, 출발 전 힘 빠짐 {drop:.0f}')
     for b in (0, 3):

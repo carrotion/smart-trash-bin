@@ -10,7 +10,8 @@ import glob, itertools, json, os
 from multiprocessing import Pool
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); DT = 0.01; SL = (0.000608, 0.000334)
-NOW = dict(wheel_kp=0.5, wheel_ki=3.0, wheel_i_limit=0.5, ff_pwm0=[1100.0, 1180.0, 1350.0, 1350.0], ff_pwm0_kinetic=[750.0, 800.0, 800.0, 800.0], ff_moving_threshold=0.02)
+NOW = dict(          # 2027-01-01 전의 기본값(기록이 이 값을 바탕으로 적혀 있다)
+    wheel_kp=0.5, wheel_ki=3.0, wheel_i_limit=0.5, ff_pwm0=[1100.0, 1180.0, 1350.0, 1350.0], ff_pwm0_kinetic=[750.0, 800.0, 800.0, 800.0], ff_moving_threshold=0.02)
 
 
 def run(v, cfg, P, dur=3.0, phase=0.0, hold=False, accel=0.0, full=False, brk=None):
