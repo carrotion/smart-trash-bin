@@ -22,6 +22,21 @@ MIN_V = 11.1     # 12-26: 11.4→11.1. warn2 11.0·critical 10.7은 그대로(�
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def finish(code, detail='', **more):
+    """끝난 까닭을 MISSION_RESULT 파일에 남기고 종료 코드를 돌려준다. 서버 연결이 읽어 코드와 원문을 함께 알린다
+    (2027-01-01: 그전에는 주행기가 말한 까닭을 버리고 'mission_failed(code 1)'만 보냈다)."""
+    p = os.environ.get('MISSION_RESULT')
+    if p:
+        from fail_reason import classify
+        try:
+            with open(p + '.tmp', 'w') as f:
+                json.dump(dict(code=code, reason=None if code == 0 else classify(detail), reason_detail=detail, **more), f, ensure_ascii=False)
+            os.replace(p + '.tmp', p)
+        except OSError as e:
+            print(f'결과 파일을 못 남김: {e}')
+    return code
+
+
 def volts(settle_s=0.0):
     """배터리 전압. settle_s를 주면 그동안 몇 번 읽어 가장 높은 값(주행 직후 처짐이 풀린 값)을 돌려준다.
     11-28: 거실 도착 1초 뒤 11.38 V로 읽혀 다음 목표(안방)를 거절했다 — 3초 뒤엔 11.46~11.51 V였다(멈춰 있을 때 값)."""
@@ -86,15 +101,15 @@ def main():
     def go(goals):
         out = os.path.join(os.environ.get('MISSION_DIR') or os.path.join(REPO, 'docs/calibration'), f'mission_{time.strftime("%Y%m%d_%H%M%S")}.json'); rec = []
         if not ac.wait_for_server(timeout_sec=20):
-            print('❌ 주행기 액션 서버 없음'); return 2
+            print('❌ 주행기 액션 서버 없음'); return finish(2, '주행기 액션 서버 없음')
         if not spin_until(lambda: pose(max_age=1.0) is not None, 10):
-            print('❌ map→base_link 없음'); return 2
+            print('❌ map→base_link 없음'); return finish(2, 'map→base_link 없음')
         for name, x, y, area, yaw_deg in goals:
             v = volts()
             if v is not None and v < MIN_V:
                 v = volts(settle_s=3.0)                    # 앞 주행의 전압 처짐일 수 있다 — 풀리기를 잠깐 기다려 다시 본다
             if v is not None and v < MIN_V:
-                print(f'🔋 {v:.2f} V — {MIN_V} V 미만이라 "{name}" 시작 안 함'); return 3
+                print(f'🔋 {v:.2f} V — {MIN_V} V 미만이라 "{name}" 시작 안 함'); return finish(3, f'배터리 {v:.2f} V — {MIN_V} V 미만', goal=name)
             p0 = pose(); t0 = time.time()
             print(f'▶ {name} ({x:+.2f}, {y:+.2f}) ← 지금 ({p0[0]:+.2f}, {p0[1]:+.2f}), 직선 {math.hypot(x - p0[0], y - p0[1]):.1f} m, {v} V', flush=True)
             g = NavigateToPose.Goal(); g.pose.header.frame_id = 'map'; g.pose.header.stamp = n.get_clock().now().to_msg()
@@ -106,12 +121,12 @@ def main():
                 g.behavior_tree = ';'.join(bt)                 # 장소 반경(막혀도 이 안이면 도착)·마지막 방향 — step_nav_action_server가 읽음
             fg = ac.send_goal_async(g)
             if not spin_until(fg.done, 10) or not fg.result().accepted:
-                print('❌ 목표 거절됨'); return 2
+                print('❌ 목표 거절됨'); return finish(2, '주행기가 목표를 거절함(다른 목표를 하는 중)', goal=name)
             gh = fg.result(); current[:] = [gh]; fr = gh.get_result_async()
             while not fr.done() and not stop:
                 rclpy.spin_once(n, timeout_sec=0.1)
             if stop:
-                return 4
+                return finish(4, '취소', goal=name)
             res = fr.result(); ok = res.status == 4; current.clear()
             spin_until(lambda: False, 1.0); p1 = pose() or p0; err = math.hypot(x - p1[0], y - p1[1]); secs = time.time() - t0
             print(f'{"✅" if ok else "❌"} {name}: {secs:.0f}초, 지도 위 도착 오차 {err * 100:.1f} cm, 자세 ({p1[0]:+.2f}, {p1[1]:+.2f}, {math.degrees(p1[2]):+.0f}°)'
@@ -119,8 +134,9 @@ def main():
             rec.append(dict(name=name, goal=(x, y), start=p0, end=p1, ok=ok, secs=round(secs, 1), err_m=round(err, 3), msg=res.result.error_msg, volts=v))
             json.dump(rec, open(out, 'w'), ensure_ascii=False, indent=1)
             if not ok:
-                print(f'❌ 미션 중단 — 기록 {out}'); return 1
-        print(f'✅ 미션 완료 — 기록 {out}'); return 0
+                print(f'❌ 미션 중단 — 기록 {out}'); return finish(1, res.result.error_msg or ('취소' if res.status == 5 else ''), goal=name, secs=round(secs, 1), err_m=round(err, 3))
+        print(f'✅ 미션 완료 — 기록 {out}')
+        return finish(0, secs=round(sum(r['secs'] for r in rec), 1), err_m=rec[-1]['err_m'] if rec else None)
 
     try:
         if not keep:

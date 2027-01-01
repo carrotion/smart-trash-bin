@@ -396,7 +396,18 @@ class Link:
         if not self.mission_proc:
             return {'outcome': 'failed', 'ok': False, 'reason': 'no_stack'}
         ok, msg = self.wait_mission()
-        return {'outcome': 'done', 'ok': True} if ok else {'outcome': 'failed', 'ok': False, 'reason': msg}
+        # 끝난 까닭은 표준 코드(reason)와 주행기가 한 말 그대로(reason_detail)를 함께 보낸다(2027-01-01)
+        more = {k: v for k, v in self.mission_result().items() if k in ('code', 'reason', 'reason_detail', 'secs', 'err_m') and v not in (None, '')}
+        return dict({'outcome': 'done', 'ok': True}, **{k: v for k, v in more.items() if k in ('secs', 'err_m')}) if ok else dict({'outcome': 'failed', 'ok': False, 'reason': msg}, **more)
+
+    def mission_result(self):
+        """mission_go가 남긴 결과 파일. 없거나 깨졌으면 빈 값(종료 코드만으로 알린다)."""
+        p = getattr(self.mission_proc, 'result_path', None)
+        try:
+            d = json.load(open(p)) if p else {}
+            return d if isinstance(d, dict) and d.get('code') == self.mission_proc.poll() else {}      # 종료 코드와 다르면 그 미션의 것이 아니다
+        except (OSError, ValueError):
+            return {}
 
     def wait_mission(self):
         """미션이 끝날 때까지 기다린다(최대 mission_timeout_s). **끝난 뒤 종료 코드로 성패를 가른다** — 11-22 실물에서
@@ -902,9 +913,15 @@ def main():
         area: 장소 목표의 반경(m) — mission_go의 셋째 값으로 넘긴다."""
         os.makedirs(STATE, exist_ok=True)
         spec = f'{label}:{x:.2f},{y:.2f}' + (f',{area:.2f}' if area else '')
+        res = os.path.join(STATE, 'mission_result.json')
+        try:
+            os.remove(res)                     # 지난 미션의 까닭이 이번 것으로 읽히지 않게
+        except FileNotFoundError:
+            pass
         p = subprocess.Popen([sys.executable, '-u', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mission_go.py'),
                               spec], stdout=open(os.path.join(STATE, 'mission.log'), 'ab'),
-                             stderr=subprocess.STDOUT)
+                             stderr=subprocess.STDOUT, env=dict(os.environ, MISSION_RESULT=res))
+        p.result_path = res
         print(f'미션 띄움: {label} ({x:.2f}, {y:.2f}) pid {p.pid}', flush=True)
         return p
 

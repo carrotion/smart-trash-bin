@@ -40,7 +40,7 @@ def run(h):
             cancelled.append(p.x); h.canceled(); return r
         time.sleep(0.1)
     if p.x < -90:
-        h.abort(); return r
+        r.error_code = 1; r.error_msg = '앞 여유 부족 3회(0.14 m)'; h.abort(); return r
     at[:] = [p.x, p.y]; h.succeed(); return r
 
 
@@ -63,4 +63,17 @@ check('멈춤 신호: 실패로 끝나고 gone이 선다', not g.go('사:99.0,0.
 time.sleep(1.0); check('멈춤 신호에 목표가 취소됨', cancelled == [99.0])
 g.p.wait(10); g2 = house_tour.Goer(log); threading.Timer(3.5, g2.close).start()
 g2.go('아:98.0,0.0'); time.sleep(1.0); check('기록 주행이 끝낼 때(close)도 목표가 취소됨', cancelled == [99.0, 98.0] and g2.p.poll() is not None)
+# 끝난 까닭 파일(MISSION_RESULT) — 서버 연결이 읽는다(2027-01-01)
+import json, subprocess
+rp = os.path.join(os.environ['MISSION_DIR'], 'result.json'); res = {}
+for nm, spec, sig in (('실패', '자:-99.0,0.0', None), ('성공', '차:2.0,2.0', None), ('취소', '카:97.0,0.0', 2)):
+    p = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mission_go.py'), spec], env=dict(os.environ, MISSION_RESULT=rp), stdout=log, stderr=log)
+    if sig:
+        t = time.time()
+        while not (got and got[-1][0] == 97.0) and time.time() - t < 15:
+            time.sleep(0.1)
+        time.sleep(0.5); p.send_signal(sig)
+    rc = p.wait(30); res[nm] = (rc, json.load(open(rp)))
+check('까닭 파일: 실패는 코드와 원문', res['실패'][0] == 1 and res['실패'][1]['reason'] == 'blocked' and res['실패'][1]['reason_detail'] == '앞 여유 부족 3회(0.14 m)')
+check('까닭 파일: 성공·취소도 종료 코드와 같음', all(rc == d['code'] for rc, d in res.values()) and res['성공'][0] == 0 and res['취소'][1]['reason'] == 'canceled')
 print('mission_go 시험:', '모두 통과' if not bad else f'실패 {bad}'); sys.stdout.flush(); os._exit(1 if bad else 0)

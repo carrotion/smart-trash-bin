@@ -246,6 +246,22 @@ def main():
     r = L11.handle({'id': 'f1', 'type': 'go_to', 'args': {'place': '주방'}, 'ttl_s': 30})
     check('⑲ 미션이 실패(종료 코드 1)면 done이 아니라 failed로 알린다', r == 'failed'
           and f7.kinds('ack')[-1]['result']['reason'].startswith('mission_failed'), (r, f7.kinds('ack')[-1]))
+    # 까닭 살리기(2027-01-01): mission_go가 남긴 결과 파일의 코드와 원문을 함께 보낸다. 종료 코드가 다르면 남의 결과라 버린다
+    def spawn_with(rc, body):
+        def f(x, y, l, area=None):
+            rp = os.path.join(d2, 'result.json'); open(rp, 'w').write(body)
+            p = subprocess.Popen([sys.executable, '-c', f'raise SystemExit({rc})']); p.result_path = rp; return p
+        return f
+    got = []
+    for k, (rc, body) in enumerate(((1, json.dumps(dict(code=1, reason='blocked', reason_detail='앞 여유 부족 3회(0.14 m)', secs=31.0, err_m=1.2), ensure_ascii=False)),
+                                    (4, json.dumps(dict(code=1, reason='blocked', reason_detail='지난 미션'), ensure_ascii=False)), (1, '{깨진'),
+                                    (0, json.dumps(dict(code=0, reason=None, reason_detail='', secs=84.0, err_m=0.01))))):
+        L = mk(f7.url, geo_source=Geo3(), mission=spawn_with(rc, body)); L.navigator_present = True; L.status_battery = {'stage': 'ok'}
+        L.handle({'id': f'w{k}', 'type': 'go_to', 'args': {'place': '주방'}, 'ttl_s': 30}); got.append(f7.kinds('ack')[-1]['result'])
+    check('⑲-2 실패 까닭: 표준 코드와 주행기 원문을 함께 보낸다', got[0]['reason'] == 'blocked' and got[0]['reason_detail'] == '앞 여유 부족 3회(0.14 m)'
+          and got[0]['code'] == 1 and not got[0]['ok'], got[0])
+    check('⑲-3 남의 결과나 깨진 파일은 쓰지 않는다', all(g['reason'].startswith('mission_failed') and 'reason_detail' not in g for g in got[1:3]), got[1:3])
+    check('⑲-4 성공하면 걸린 시간과 도착 오차를 싣는다', got[3] == {'outcome': 'done', 'ok': True, 'secs': 84.0, 'err_m': 0.01}, got[3])
     f7.close()
 
     # ⑳ seen: 사람이 보이면 얼굴 부분(잘린 JPEG)과 상자를 올리고, 안 보이면 올리지 않는다
